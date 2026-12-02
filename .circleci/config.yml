@@ -3,8 +3,11 @@ orbs:
   win: circleci/windows@5.0
   codecov: codecov/codecov@1.0.5
 
-# Required checks: lint and the correctness-* jobs (equality checks only; speed is logged, not asserted).
-# Not required: timing-linux, which asserts that swifter beats pandas and depends on machine load.
+# Job names say what each job runs on: <kind>-<os>-py<python>-pandas<major>.
+# Every test job checks its Python and pandas versions first, so a name can't silently go stale.
+#
+# Required checks: lint-black and the correctness-* jobs (equality checks only; speed is logged, not asserted).
+# Not required: timing-*, which asserts that swifter beats pandas and depends on machine load.
 # Which checks are required is set in GitHub branch protection for master, not in this file.
 # SWIFTER_TEST_MODE is read by swifter/swifter_tests.py ("correctness" is the default).
 
@@ -26,13 +29,47 @@ commands:
   install-dev-requirements:
     steps:
       - run:
-          name: Install requirements
+          name: Install requirements (pandas 2)
           command: |
             pip install --upgrade pip
-            pip install -r docker/requirements-dev.txt
+            pip install -r docker/requirements-dev.txt "pandas<3"
+
+  install-pandas3-requirements:
+    steps:
+      - run:
+          name: Install requirements (pandas 3)
+          command: |
+            pip install --upgrade pip
+            pip install "pandas>=3" "dask[dataframe]" psutil tqdm ipywidgets ray
+
+  check-versions:
+    description: Fail fast if the Python or pandas version doesn't match the job name
+    parameters:
+      python:
+        type: string
+      pandas_major:
+        type: string
+      python_cmd:
+        type: string
+        default: python
+      shell:
+        type: string
+        default: /bin/bash -eo pipefail
+    steps:
+      - run:
+          name: Check Python << parameters.python >> and pandas << parameters.pandas_major >>.x
+          shell: << parameters.shell >>
+          command: |
+            << parameters.python_cmd >> -c "
+            import sys, pandas, dask
+            print('python', sys.version.split()[0], '| pandas', pandas.__version__, '| dask', dask.__version__)
+            python = '.'.join(map(str, sys.version_info[:2]))
+            assert python == '<< parameters.python >>', f'expected Python << parameters.python >>, got {python}'
+            assert pandas.__version__.split('.')[0] == '<< parameters.pandas_major >>', f'expected pandas << parameters.pandas_major >>.x, got {pandas.__version__}'
+            "
 
 jobs:
-  lint:
+  lint-black:
     executor: python39
     resource_class: small
     working_directory: ~/repo
@@ -44,7 +81,7 @@ jobs:
             pip install black==22.3.0
             cd swifter && black --line-length 120 --check .
 
-  correctness-linux:
+  correctness-linux-py39-pandas2:
     executor: python39
     resource_class: xlarge  # 8 vCPU 16GB RAM
     working_directory: ~/repo
@@ -53,6 +90,9 @@ jobs:
     steps:
       - checkout
       - install-dev-requirements
+      - check-versions:
+          python: "3.9"
+          pandas_major: "2"
       - run:
           name: Unit tests (correctness)
           command: |
@@ -65,7 +105,7 @@ jobs:
       - store_artifacts:
           path: htmlcov
 
-  correctness-linux-pandas3:
+  correctness-linux-py312-pandas3:
     executor: python312
     resource_class: xlarge  # 8 vCPU 16GB RAM
     working_directory: ~/repo
@@ -73,18 +113,16 @@ jobs:
       SWIFTER_TEST_MODE: correctness
     steps:
       - checkout
+      - install-pandas3-requirements
+      - check-versions:
+          python: "3.12"
+          pandas_major: "3"
       - run:
-          name: Install requirements (pandas 3)
-          command: |
-            pip install --upgrade pip
-            pip install "pandas>=3" "dask[dataframe]" psutil tqdm ipywidgets ray
-            python -c "import pandas, dask; print('pandas', pandas.__version__, 'dask', dask.__version__)"
-      - run:
-          name: Unit tests (correctness, pandas 3)
+          name: Unit tests (correctness)
           command: |
             python -m unittest swifter/swifter_tests.py
 
-  correctness-windows:
+  correctness-windows-py312-pandas2:
     working_directory: ~/repo
     executor:
       name: win/default
@@ -94,26 +132,46 @@ jobs:
     steps:
       - checkout
       - run:
-          name: Install requirements
+          name: Install Python 3.12
+          shell: bash.exe
           command: |
-            pip install --upgrade pip
-            pip install -r docker/requirements-windows.txt
+            # The Windows image ships its own Python, which changes as CircleCI updates the image, so install 3.12
+            choco install python312 -y --no-progress
+            # The py launcher finds the new install through the registry; fall back to choco's default location
+            if py -3.12 -c "" 2>/dev/null; then
+              py -3.12 -m venv .venv
+            else
+              /c/Python312/python.exe -m venv .venv
+            fi
+            .venv/Scripts/python -m pip install --upgrade pip
+      - run:
+          name: Install requirements (pandas 2)
+          shell: bash.exe
+          command: |
+            .venv/Scripts/python -m pip install -r docker/requirements-windows.txt "pandas<3"
+      - check-versions:
+          python: "3.12"
+          pandas_major: "2"
+          python_cmd: .venv/Scripts/python
           shell: bash.exe
       - run:
           name: Unit tests (correctness)
-          command: |
-            python -m unittest swifter/swifter_tests.py
           shell: bash.exe
+          command: |
+            .venv/Scripts/python -m unittest swifter/swifter_tests.py
 
-  timing-linux:
-    executor: python39
+  timing-linux-py312-pandas3:
+    executor: python312
     resource_class: xlarge  # 8 vCPU 16GB RAM
     working_directory: ~/repo
     environment:
       SWIFTER_TEST_MODE: timing
     steps:
       - checkout
-      - install-dev-requirements
+      - install-pandas3-requirements
+      - check-versions:
+          python: "3.12"
+          pandas_major: "3"
       - run:
           name: Unit tests (timing, not required)
           command: |
@@ -123,8 +181,8 @@ workflows:
   version: 2
   build-and-test:
     jobs:
-      - lint
-      - correctness-linux
-      - correctness-linux-pandas3
-      - correctness-windows
-      - timing-linux
+      - lint-black
+      - correctness-linux-py39-pandas2
+      - correctness-linux-py312-pandas3
+      - correctness-windows-py312-pandas2
+      - timing-linux-py312-pandas3
