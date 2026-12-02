@@ -1,5 +1,21 @@
 # Changelog
 
+## Version 1.4.1 -- 2026-12-02
+* Support pandas 3.0
+  - `df.swifter.applymap` uses `DataFrame.map` on pandas 2.1+, since pandas 3.0 removed `DataFrame.applymap`. `df.swifter.map` is added as an alias. See https://github.com/jmcarpenter2/swifter/issues/227
+  - `series.swifter.apply` only passes `convert_dtype`, and `swifter.resample` only passes `axis` and `kind`, when they are set to non-default values, since pandas 3.0 removed them
+  - `swifter.rolling` no longer passes `axis`, which dask and pandas 3.0 no longer accept. Fixes https://github.com/jmcarpenter2/swifter/issues/233
+    - Thank you to @M-Colley for this fix
+* `df.swifter.groupby(level=...).apply(...)` works on more than 5,000 rows. Fixes https://github.com/jmcarpenter2/swifter/issues/217
+  - Thank you to @M-Colley for this fix
+* `npartitions` set with `set_npartitions` or `set_defaults` is respected by groupby apply. Fixes https://github.com/jmcarpenter2/swifter/issues/221
+  - `set_defaults` no longer patches the pandas `DataFrame`/`Series` constructors. Its defaults now apply to `.swifter` calls on dataframes created before it was called, and swifter no longer emits warnings for dataframes it isn't used on (https://github.com/jmcarpenter2/swifter/issues/223)
+  - Thank you to @M-Colley for this fix
+* Functions are vectorized when their vectorized result differs from the element-by-element result only in the last bits of a float (within a relative 1e-9), or contains NaN. Previously such functions fell back to a much slower path
+* Packaging: compatible with setuptools>=78, releases now include a wheel, and the PyPI project page shows the README
+  - Thank you to @saboya for the setuptools fix
+* CI tests against pandas 2 and pandas 3 on Linux and Windows. Speed comparisons are kept separate from correctness tests
+
 ## Version 1.4.0 -- 2023-07-21
 * Significantly reduced core dependencies of swifter library. See https://github.com/jmcarpenter2/swifter/issues/219 for discussion
   - Big shout out to @PeterJCLaw for starting this discussion and contributions from @xquyvu as well

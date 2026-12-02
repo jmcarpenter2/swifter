@@ -88,7 +88,10 @@ jobs:
       - run:
           name: Black lint check
           command: |
-            pip install black==22.3.0
+            # Use the black version pinned in the dev requirements, so local `make black` and CI agree
+            BLACK_PIN=$(grep -E '^black==' docker/requirements-windows.txt)
+            pip install "$BLACK_PIN"
+            black --version
             cd swifter && black --line-length 120 --check .
 
   correctness-linux-py39-pandas2:
