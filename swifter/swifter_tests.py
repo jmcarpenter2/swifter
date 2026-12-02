@@ -14,6 +14,7 @@ import pandas as pd
 import swifter
 
 from .swifter import RAY_INSTALLED, GROUPBY_MAX_ROWS_PANDAS_DEFAULT
+from .base import vectorized_sample_matches
 
 from tqdm.auto import tqdm
 
@@ -67,6 +68,30 @@ def text_foo(row):
         return row["value"] ** (1 / 3)
     elif row["letter"] == "E":
         return row["value"]
+
+
+def double_one_ulp_up_when_vectorized(x):
+    """
+    Doubles x. Called on a whole Series/DataFrame (vectorized) it also nudges each value up by one ulp, so the
+    vectorized and element-by-element results differ only in the last bit, and a test can tell which path ran.
+    """
+    if isinstance(x, (pd.Series, pd.DataFrame)):
+        return np.nextafter(x * 2.0, np.inf)
+    return x * 2.0
+
+
+def double_off_by_1e6_when_vectorized(x):
+    """Doubles x, but the vectorized result is off by a relative 1e-6: too different to be accepted."""
+    if isinstance(x, (pd.Series, pd.DataFrame)):
+        return x * 2.0 * (1 + 1e-6)
+    return x * 2.0
+
+
+def double_rows_one_ulp_up_when_vectorized(x):
+    """Row-wise version for DataFrame.apply(axis=1): rows arrive as Series, the vectorized call gets the DataFrame."""
+    if isinstance(x, pd.DataFrame):
+        return np.nextafter(x * 2.0, np.inf)
+    return x * 2.0
 
 
 def clean_text_foo(row):
@@ -493,6 +518,68 @@ class TestSetup(TestSwifter):
             stderr=subprocess.STDOUT,
         )
         self.assertEqual(len(print_messages.decode("utf-8").rstrip("\n").split("\n")), 1)
+
+
+class TestVectorizedSampleMatching(TestSwifter):
+    def test_floats_match_within_tolerance(self):
+        LOG.info("test_floats_match_within_tolerance")
+        x = pd.Series([0.1, -0.16004895433202390, 1e300, 1e-300])  # nonzero: there is no absolute tolerance
+        self.assertTrue(vectorized_sample_matches(x, np.nextafter(x, np.inf)))
+        self.assertTrue(vectorized_sample_matches(x.to_frame(), np.nextafter(x, np.inf).to_frame()))
+
+    def test_floats_outside_tolerance_do_not_match(self):
+        LOG.info("test_floats_outside_tolerance_do_not_match")
+        x = pd.Series([0.1, 2.0, 3.0])
+        self.assertFalse(vectorized_sample_matches(x, x * (1 + 1e-6)))
+        self.assertFalse(vectorized_sample_matches(pd.Series([0.0]), pd.Series([1e-300])))  # no absolute tolerance
+
+    def test_nan_matches_nan(self):
+        LOG.info("test_nan_matches_nan")
+        self.assertTrue(vectorized_sample_matches(pd.Series([1.0, np.nan]), pd.Series([1.0, np.nan])))
+        self.assertFalse(vectorized_sample_matches(pd.Series([1.0, np.nan]), pd.Series([1.0, 2.0])))
+
+    def test_non_floats_must_match_exactly(self):
+        LOG.info("test_non_floats_must_match_exactly")
+        self.assertTrue(vectorized_sample_matches(pd.Series([1, 2]), pd.Series([1, 2])))
+        self.assertFalse(vectorized_sample_matches(pd.Series([2**60]), pd.Series([2**60 + 1])))
+        self.assertTrue(vectorized_sample_matches(pd.Series(["a", "b"]), pd.Series(["a", "b"])))
+        self.assertFalse(vectorized_sample_matches(pd.Series(["a", "b"]), pd.Series(["a", "c"])))
+
+    def test_shape_mismatch_or_scalar_does_not_match(self):
+        LOG.info("test_shape_mismatch_or_scalar_does_not_match")
+        self.assertFalse(vectorized_sample_matches(pd.Series([1.0, 2.0]), pd.Series([1.0])))
+        self.assertFalse(vectorized_sample_matches(pd.Series([1.0, 2.0]), 1.0))
+
+    def test_series_apply_vectorizes_despite_last_bit_differences(self):
+        LOG.info("test_series_apply_vectorizes_despite_last_bit_differences")
+        series = pd.Series(np.random.normal(size=10_000))
+        swifter_val = series.swifter.progress_bar(enable=False).apply(double_one_ulp_up_when_vectorized)
+        self.assertEqual(swifter_val, np.nextafter(series * 2.0, np.inf))  # equal to the vectorized result
+
+    def test_series_apply_vectorizes_with_nans(self):
+        LOG.info("test_series_apply_vectorizes_with_nans")
+        series = pd.Series(np.random.normal(size=10_000))
+        series[::7] = np.nan
+        swifter_val = series.swifter.progress_bar(enable=False).apply(double_one_ulp_up_when_vectorized)
+        self.assertEqual(swifter_val, np.nextafter(series * 2.0, np.inf))  # equal to the vectorized result
+
+    def test_series_apply_does_not_vectorize_beyond_tolerance(self):
+        LOG.info("test_series_apply_does_not_vectorize_beyond_tolerance")
+        series = pd.Series(np.random.normal(size=10_000))
+        swifter_val = series.swifter.progress_bar(enable=False).apply(double_off_by_1e6_when_vectorized)
+        self.assertEqual(swifter_val, series * 2.0)  # equal to the element-by-element result
+
+    def test_dataframe_apply_vectorizes_despite_last_bit_differences(self):
+        LOG.info("test_dataframe_apply_vectorizes_despite_last_bit_differences")
+        df = pd.DataFrame({"x": np.random.normal(size=10_000), "y": np.random.uniform(size=10_000)})
+        swifter_val = df.swifter.progress_bar(enable=False).apply(double_rows_one_ulp_up_when_vectorized, axis=1)
+        self.assertEqual(swifter_val, np.nextafter(df * 2.0, np.inf))  # equal to the vectorized result
+
+    def test_applymap_vectorizes_despite_last_bit_differences(self):
+        LOG.info("test_applymap_vectorizes_despite_last_bit_differences")
+        df = pd.DataFrame({"x": np.random.normal(size=10_000), "y": np.random.uniform(size=10_000)})
+        swifter_val = df.swifter.progress_bar(enable=False).applymap(double_one_ulp_up_when_vectorized)
+        self.assertEqual(swifter_val, np.nextafter(df * 2.0, np.inf))  # equal to the vectorized result
 
 
 class TestPandasSeries(TestSwifter):

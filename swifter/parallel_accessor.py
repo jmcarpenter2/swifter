@@ -1,6 +1,5 @@
-import numpy as np
 import warnings
-from .base import _SwifterBaseObject, ERRORS_TO_HANDLE, suppress_stdout_stderr_logging
+from .base import _SwifterBaseObject, ERRORS_TO_HANDLE, suppress_stdout_stderr_logging, vectorized_sample_matches
 
 
 class _SwifterParallelBaseObject(_SwifterBaseObject):
@@ -98,7 +97,7 @@ class ParallelSeriesAccessor(_SwifterParallelBaseObject):
                 tmp_df = func(sample, *args, **kwds)
                 sample_df = sample.apply(func, convert_dtype=convert_dtype, args=args, **kwds)
                 self._validate_apply(
-                    np.array_equal(sample_df, tmp_df) & (sample_df.shape == tmp_df.shape),
+                    vectorized_sample_matches(sample_df, tmp_df),
                     error_message=("Vectorized function sample doesn't " "match parallel series apply sample."),
                 )
             return func(self._obj, *args, **kwds)
@@ -122,7 +121,7 @@ class ParallelDataFrameAccessor(_SwifterParallelBaseObject):
                 tmp_df = func(sample, *args, **kwds)
                 sample_df = sample.apply(func, axis=axis, raw=raw, result_type=result_type, args=args, **kwds)
                 self._validate_apply(
-                    np.array_equal(sample_df, tmp_df) & (sample_df.shape == tmp_df.shape),
+                    vectorized_sample_matches(sample_df, tmp_df),
                     error_message=("Vectorized function sample doesn't " "match parallel dataframe apply sample."),
                 )
             return func(self._obj, *args, **kwds)

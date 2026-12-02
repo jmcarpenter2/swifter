@@ -16,6 +16,7 @@ from .base import (
     ERRORS_TO_HANDLE,
     RAY_INSTALLED,
     N_REPEATS,
+    vectorized_sample_matches,
 )
 
 _BASE_DEFAULT_KWARGS = {
@@ -313,7 +314,7 @@ class SeriesAccessor(_SwifterObject):
                 tmp_df = func(sample, *args, **kwds)
                 sample_df = sample.apply(func, **_convert_dtype_kwds(convert_dtype), args=args, **kwds)
                 self._validate_apply(
-                    np.array_equal(sample_df, tmp_df) & (hasattr(tmp_df, "shape")) & (sample_df.shape == tmp_df.shape),
+                    vectorized_sample_matches(sample_df, tmp_df),
                     error_message=("Vectorized function sample doesn't match pandas apply sample."),
                 )
             return func(self._obj, *args, **kwds)
@@ -421,7 +422,7 @@ class DataFrameAccessor(_SwifterObject):
                 tmp_df = func(sample, *args, **kwds)
                 sample_df = sample.apply(func, axis=axis, raw=raw, result_type=result_type, args=args, **kwds)
                 self._validate_apply(
-                    np.array_equal(sample_df, tmp_df) & (hasattr(tmp_df, "shape")) & (sample_df.shape == tmp_df.shape),
+                    vectorized_sample_matches(sample_df, tmp_df),
                     error_message=("Vectorized function sample does not match pandas apply sample."),
                 )
             return func(self._obj, *args, **kwds)
@@ -511,7 +512,7 @@ class DataFrameAccessor(_SwifterObject):
                 tmp_df = func(sample)
                 sample_df = _pandas_map(sample, func)
                 self._validate_apply(
-                    np.array_equal(sample_df, tmp_df) & (sample_df.shape == tmp_df.shape),
+                    vectorized_sample_matches(sample_df, tmp_df),
                     error_message=("Vectorized function sample does not match pandas apply sample."),
                 )
             return func(self._obj)
