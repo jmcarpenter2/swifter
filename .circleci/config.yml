@@ -2,30 +2,59 @@ version: 2.1
 orbs:
   win: circleci/windows@5.0
   codecov: codecov/codecov@1.0.5
-jobs:
-  unittest-lint-codecov-linux:
-    parallelism: 1
-    resource_class: xlarge  # 8 vCPU 16GB RAM
-    working_directory: ~/repo
+
+# Required checks: lint and the correctness-* jobs (equality checks only; speed is logged, not asserted).
+# Not required: timing-linux, which asserts that swifter beats pandas and depends on machine load.
+# Which checks are required is set in GitHub branch protection for master, not in this file.
+# SWIFTER_TEST_MODE is read by swifter/swifter_tests.py ("correctness" is the default).
+
+executors:
+  python39:
     docker:
       - image: python:3.9
         auth:
           username: $DOCKERHUB_USERNAME
           password: $DOCKERHUB_PASSWORD
+  python312:
+    docker:
+      - image: python:3.12
+        auth:
+          username: $DOCKERHUB_USERNAME
+          password: $DOCKERHUB_PASSWORD
 
+commands:
+  install-dev-requirements:
     steps:
-      - checkout
       - run:
           name: Install requirements
           command: |
             pip install --upgrade pip
             pip install -r docker/requirements-dev.txt
+
+jobs:
+  lint:
+    executor: python39
+    resource_class: small
+    working_directory: ~/repo
+    steps:
+      - checkout
       - run:
           name: Black lint check
           command: |
+            pip install black==22.3.0
             cd swifter && black --line-length 120 --check .
+
+  correctness-linux:
+    executor: python39
+    resource_class: xlarge  # 8 vCPU 16GB RAM
+    working_directory: ~/repo
+    environment:
+      SWIFTER_TEST_MODE: correctness
+    steps:
+      - checkout
+      - install-dev-requirements
       - run:
-          name: Unit tests
+          name: Unit tests (correctness)
           command: |
             coverage run -m unittest swifter/swifter_tests.py
       - run:
@@ -36,13 +65,32 @@ jobs:
       - store_artifacts:
           path: htmlcov
 
-  unittest-windows:
-    parallelism: 1
+  correctness-linux-pandas3:
+    executor: python312
+    resource_class: xlarge  # 8 vCPU 16GB RAM
+    working_directory: ~/repo
+    environment:
+      SWIFTER_TEST_MODE: correctness
+    steps:
+      - checkout
+      - run:
+          name: Install requirements (pandas 3)
+          command: |
+            pip install --upgrade pip
+            pip install "pandas>=3" "dask[dataframe]" psutil tqdm ipywidgets ray
+            python -c "import pandas, dask; print('pandas', pandas.__version__, 'dask', dask.__version__)"
+      - run:
+          name: Unit tests (correctness, pandas 3)
+          command: |
+            python -m unittest swifter/swifter_tests.py
+
+  correctness-windows:
     working_directory: ~/repo
     executor:
       name: win/default
       size: large  # 8 vCPU 30GB RAM
-
+    environment:
+      SWIFTER_TEST_MODE: correctness
     steps:
       - checkout
       - run:
@@ -52,14 +100,31 @@ jobs:
             pip install -r docker/requirements-windows.txt
           shell: bash.exe
       - run:
-          name: Unit tests
+          name: Unit tests (correctness)
           command: |
             python -m unittest swifter/swifter_tests.py
           shell: bash.exe
+
+  timing-linux:
+    executor: python39
+    resource_class: xlarge  # 8 vCPU 16GB RAM
+    working_directory: ~/repo
+    environment:
+      SWIFTER_TEST_MODE: timing
+    steps:
+      - checkout
+      - install-dev-requirements
+      - run:
+          name: Unit tests (timing, not required)
+          command: |
+            python -m unittest swifter/swifter_tests.py
 
 workflows:
   version: 2
   build-and-test:
     jobs:
-      - unittest-lint-codecov-linux
-      - unittest-windows
+      - lint
+      - correctness-linux
+      - correctness-linux-pandas3
+      - correctness-windows
+      - timing-linux
