@@ -18,7 +18,7 @@ from .base import (
     N_REPEATS,
 )
 
-DEFAULT_KWARGS = {
+_BASE_DEFAULT_KWARGS = {
     "npartitions": None,
     "dask_threshold": 1,
     "scheduler": "processes",
@@ -27,31 +27,14 @@ DEFAULT_KWARGS = {
     "allow_dask_on_strings": False,
     "force_parallel": False,
 }
+DEFAULT_KWARGS = _BASE_DEFAULT_KWARGS.copy()
+_UNSET = object()
 
 GROUPBY_MAX_ROWS_PANDAS_DEFAULT = 5000
 
 
-def register_default_config_dataframe_accessor(dataframe_to_register, kwargs):
-    """
-    Register dataframe type with default swifter config
-    """
-    current_init = dataframe_to_register.__init__
-
-    def new_init(self, *args, **kwds):
-        current_init(self, *args, **kwds)
-        self.swifter = (
-            self.swifter.set_npartitions(npartitions=kwargs.get("npartitions", DEFAULT_KWARGS["npartitions"]))
-            .set_dask_threshold(dask_threshold=kwargs.get("dask_threshold", DEFAULT_KWARGS["dask_threshold"]))
-            .set_dask_scheduler(scheduler=kwargs.get("scheduler", DEFAULT_KWARGS["scheduler"]))
-            .progress_bar(
-                enable=kwargs.get("progress_bar", DEFAULT_KWARGS["progress_bar"]),
-                desc=kwargs.get("progress_bar_desc", DEFAULT_KWARGS["progress_bar_desc"]),
-            )
-            .allow_dask_on_strings(enable=kwargs.get("allow_dask_on_strings", DEFAULT_KWARGS["allow_dask_on_strings"]))
-            .force_parallel(enable=kwargs.get("force_parallel", DEFAULT_KWARGS["force_parallel"]))
-        )
-
-    dataframe_to_register.__init__ = new_init
+def _resolve_default(value, key):
+    return DEFAULT_KWARGS[key] if value is _UNSET else value
 
 
 def set_defaults(**kwargs):
@@ -63,38 +46,38 @@ def set_defaults(**kwargs):
         progress_bar=True,
         progress_bar_desc=None,
         allow_dask_on_strings=False,
+        force_parallel=False,
     """
-    from pandas import Series, DataFrame
-
-    register_default_config_dataframe_accessor(Series, kwargs)
-    register_default_config_dataframe_accessor(DataFrame, kwargs)
+    DEFAULT_KWARGS.clear()
+    DEFAULT_KWARGS.update(_BASE_DEFAULT_KWARGS)
+    DEFAULT_KWARGS.update(kwargs)
 
 
 class _SwifterObject(_SwifterBaseObject):
     def __init__(
         self,
         pandas_obj,
-        npartitions=DEFAULT_KWARGS["npartitions"],
-        dask_threshold=DEFAULT_KWARGS["dask_threshold"],
-        scheduler=DEFAULT_KWARGS["scheduler"],
-        progress_bar=DEFAULT_KWARGS["progress_bar"],
-        progress_bar_desc=DEFAULT_KWARGS["progress_bar_desc"],
-        allow_dask_on_strings=DEFAULT_KWARGS["allow_dask_on_strings"],
-        force_parallel=DEFAULT_KWARGS["force_parallel"],
+        npartitions=_UNSET,
+        dask_threshold=_UNSET,
+        scheduler=_UNSET,
+        progress_bar=_UNSET,
+        progress_bar_desc=_UNSET,
+        allow_dask_on_strings=_UNSET,
+        force_parallel=_UNSET,
     ):
-        super().__init__(base_obj=pandas_obj, npartitions=npartitions)
+        super().__init__(base_obj=pandas_obj, npartitions=_resolve_default(npartitions, "npartitions"))
         if self._obj.index.duplicated().any():
             warnings.warn(
                 "This pandas object has duplicate indices, "
                 "and swifter may not be able to improve performance. "
                 "Consider resetting the indices with `df.reset_index(drop=True)`."
             )
-        self._dask_threshold = dask_threshold
-        self._scheduler = scheduler
-        self._progress_bar = progress_bar
-        self._progress_bar_desc = progress_bar_desc
-        self._allow_dask_on_strings = allow_dask_on_strings
-        self._force_parallel = force_parallel
+        self._dask_threshold = _resolve_default(dask_threshold, "dask_threshold")
+        self._scheduler = _resolve_default(scheduler, "scheduler")
+        self._progress_bar = _resolve_default(progress_bar, "progress_bar")
+        self._progress_bar_desc = _resolve_default(progress_bar_desc, "progress_bar_desc")
+        self._allow_dask_on_strings = _resolve_default(allow_dask_on_strings, "allow_dask_on_strings")
+        self._force_parallel = _resolve_default(force_parallel, "force_parallel")
 
     def set_dask_threshold(self, dask_threshold=1):
         """
@@ -156,9 +139,10 @@ class _SwifterObject(_SwifterBaseObject):
             "center": center,
             "win_type": win_type,
             "on": on,
-            "axis": axis,
             "closed": closed,
         }
+        if axis not in (0, "index", None):
+            kwds["axis"] = axis
         return Rolling(
             self._obj,
             npartitions=self._npartitions,
@@ -539,8 +523,13 @@ class DataFrameAccessor(_SwifterObject):
                 self._obj,
                 by=[by] if isinstance(by, str) else by,
                 axis=axis,
+                npartitions=self._npartitions,
+                dask_threshold=self._dask_threshold,
+                scheduler=self._scheduler,
                 progress_bar=self._progress_bar,
-                progress_bar_desc=self._progress_bar_desc,
+                progress_bar_desc=self._progress_bar_desc or "Ray GroupBy Apply",
+                allow_dask_on_strings=self._allow_dask_on_strings,
+                force_parallel=self._force_parallel,
                 **grpby_kwargs,
             )
         else:
@@ -560,18 +549,29 @@ if RAY_INSTALLED:  # noqa: C901
             pandas_obj,
             by,
             axis=0,
-            npartitions=DEFAULT_KWARGS["npartitions"],
-            dask_threshold=DEFAULT_KWARGS["dask_threshold"],
-            progress_bar=DEFAULT_KWARGS["progress_bar"],
-            progress_bar_desc="Ray GroupBy Apply",
+            npartitions=_UNSET,
+            dask_threshold=_UNSET,
+            scheduler=_UNSET,
+            progress_bar=_UNSET,
+            progress_bar_desc=_UNSET,
+            allow_dask_on_strings=_UNSET,
+            force_parallel=_UNSET,
             **grpby_kwargs,
         ):
+            resolved_desc = (
+                DEFAULT_KWARGS["progress_bar_desc"] or "Ray GroupBy Apply"
+                if progress_bar_desc is _UNSET
+                else progress_bar_desc
+            )
             super(GroupBy, self).__init__(
                 pandas_obj,
                 npartitions=npartitions,
                 dask_threshold=dask_threshold,
+                scheduler=scheduler,
                 progress_bar=progress_bar,
-                progress_bar_desc=progress_bar_desc,
+                progress_bar_desc=resolved_desc,
+                allow_dask_on_strings=allow_dask_on_strings,
+                force_parallel=force_parallel,
             )
             self._obj_pd = pandas_obj
             self._nrows = pandas_obj.shape[0]
@@ -664,13 +664,13 @@ class Transformation(_SwifterObject):
     def __init__(
         self,
         pandas_obj,
-        npartitions=DEFAULT_KWARGS["npartitions"],
-        dask_threshold=DEFAULT_KWARGS["dask_threshold"],
-        scheduler=DEFAULT_KWARGS["scheduler"],
-        progress_bar=DEFAULT_KWARGS["progress_bar"],
-        progress_bar_desc=DEFAULT_KWARGS["progress_bar_desc"],
-        allow_dask_on_strings=DEFAULT_KWARGS["allow_dask_on_strings"],
-        force_parallel=DEFAULT_KWARGS["force_parallel"],
+        npartitions=_UNSET,
+        dask_threshold=_UNSET,
+        scheduler=_UNSET,
+        progress_bar=_UNSET,
+        progress_bar_desc=_UNSET,
+        allow_dask_on_strings=_UNSET,
+        force_parallel=_UNSET,
     ):
         super(Transformation, self).__init__(
             pandas_obj,
@@ -684,7 +684,7 @@ class Transformation(_SwifterObject):
         )
         self._sample_pd = pandas_obj.iloc[: self._SAMPLE_SIZE]
         self._obj_pd = pandas_obj
-        self._obj_dd = dd.from_pandas(pandas_obj, npartitions=npartitions)
+        self._obj_dd = dd.from_pandas(pandas_obj, npartitions=self._npartitions)
         self._nrows = pandas_obj.shape[0]
 
     def _wrapped_apply(self, func, *args, **kwds):
@@ -729,16 +729,22 @@ class Transformation(_SwifterObject):
 
 
 class Rolling(Transformation):
+    _DASK_UNSUPPORTED_KWDS = frozenset({"on", "closed", "axis"})
+
+    @classmethod
+    def _dask_rolling_kwds(cls, kwds):
+        return {k: v for k, v in kwds.items() if k not in cls._DASK_UNSUPPORTED_KWDS}
+
     def __init__(
         self,
         pandas_obj,
-        npartitions=None,
-        dask_threshold=1,
-        scheduler="processes",
-        progress_bar=True,
-        progress_bar_desc=None,
-        allow_dask_on_strings=False,
-        force_parallel=False,
+        npartitions=_UNSET,
+        dask_threshold=_UNSET,
+        scheduler=_UNSET,
+        progress_bar=_UNSET,
+        progress_bar_desc=_UNSET,
+        allow_dask_on_strings=_UNSET,
+        force_parallel=_UNSET,
         **kwds,
     ):
         super(Rolling, self).__init__(
@@ -751,19 +757,25 @@ class Rolling(Transformation):
             allow_dask_on_strings=allow_dask_on_strings,
             force_parallel=force_parallel,
         )
+        if kwds.get("axis") in (0, "index", None):
+            kwds.pop("axis", None)
         self._rolling_kwds = kwds.copy()
         self._comparison_pd = self._obj_pd.iloc[: self._SAMPLE_SIZE]
         self._sample_pd = self._sample_pd.rolling(**kwds)
         self._obj_pd = self._obj_pd.rolling(**kwds)
-        self._obj_dd = self._obj_dd.rolling(**{k: v for k, v in kwds.items() if k not in ["on", "closed"]})
+        self._obj_dd = (
+            self._obj_dd.rolling(**self._dask_rolling_kwds(kwds)) if (self._nrows and "axis" not in kwds) else None
+        )
 
     def _parallel_apply(self, func, *args, **kwds):
         try:
+            if self._obj_dd is None:
+                raise ValueError("Dask rolling is unavailable for the requested configuration.")
             # check that the dask rolling apply matches the pandas apply
             with suppress_stdout_stderr_logging():
                 tmp_df = (
                     dd.from_pandas(self._comparison_pd, npartitions=self._npartitions)
-                    .rolling(**{k: v for k, v in self._rolling_kwds.items() if k not in ["on", "closed"]})
+                    .rolling(**self._dask_rolling_kwds(self._rolling_kwds))
                     .apply(func, *args, **kwds)
                     .compute(scheduler=self._scheduler)
                 )
@@ -788,13 +800,13 @@ class Resampler(Transformation):
     def __init__(
         self,
         pandas_obj,
-        npartitions=None,
-        dask_threshold=1,
-        scheduler="processes",
-        progress_bar=True,
-        progress_bar_desc=None,
-        allow_dask_on_strings=False,
-        force_parallel=False,
+        npartitions=_UNSET,
+        dask_threshold=_UNSET,
+        scheduler=_UNSET,
+        progress_bar=_UNSET,
+        progress_bar_desc=_UNSET,
+        allow_dask_on_strings=_UNSET,
+        force_parallel=_UNSET,
         **kwds,
     ):
         super(Resampler, self).__init__(

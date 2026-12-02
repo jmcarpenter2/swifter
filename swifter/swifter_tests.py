@@ -367,6 +367,85 @@ class TestSetup(TestSwifter):
         self.assertEqual(actual, expected)
         self.assertNotEqual(before, actual)
 
+    def test_groupby_respects_npartitions_and_defaults(self):
+        LOG.info("test_groupby_respects_npartitions_and_defaults")
+        import importlib.machinery
+        import types
+        from unittest.mock import patch
+
+        df = pd.DataFrame({"g": [0, 1, 0, 1], "x": [1, 2, 3, 4]})
+        fake_ray = types.ModuleType("ray")
+        fake_ray.__spec__ = importlib.machinery.ModuleSpec("ray", None)
+        fake_ray.remote = lambda fn: fn
+
+        try:
+            if not RAY_INSTALLED:
+                with patch.dict(sys.modules, {"ray": fake_ray}), warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    importlib.reload(swifter.base)
+                    importlib.reload(swifter.swifter)
+                    importlib.reload(swifter)
+                    self._assert_groupby_npartitions_and_defaults(df)
+            else:
+                self._assert_groupby_npartitions_and_defaults(df)
+        finally:
+            if not RAY_INSTALLED:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    importlib.reload(swifter.base)
+                    importlib.reload(swifter.swifter)
+                    importlib.reload(swifter)
+            swifter.set_defaults()
+
+    def _assert_groupby_npartitions_and_defaults(self, df):
+        grouped = (
+            df.swifter.set_npartitions(npartitions=13)
+            .set_dask_threshold(2.5)
+            .set_dask_scheduler("threads")
+            .progress_bar(enable=False, desc="customized")
+            .allow_dask_on_strings(True)
+            .force_parallel(True)
+            .groupby("g")
+        )
+        self.assertEqual(grouped._npartitions, 13)
+        self.assertEqual(grouped._dask_threshold, 2.5)
+        self.assertEqual(grouped._scheduler, "threads")
+        self.assertEqual(grouped._progress_bar, False)
+        self.assertEqual(grouped._progress_bar_desc, "customized")
+        self.assertEqual(grouped._allow_dask_on_strings, True)
+        self.assertEqual(grouped._force_parallel, True)
+
+        swifter.set_defaults(
+            npartitions=7,
+            dask_threshold=3.5,
+            scheduler="threads",
+            progress_bar=False,
+            progress_bar_desc="default-custom",
+            allow_dask_on_strings=True,
+            force_parallel=True,
+        )
+        df_copy = df.copy()
+        self.assertEqual(df_copy.swifter._npartitions, 7)
+        self.assertEqual(df_copy.swifter._progress_bar_desc, "default-custom")
+        grouped_default = df_copy.swifter.groupby("g")
+        self.assertEqual(grouped_default._npartitions, 7)
+        self.assertEqual(grouped_default._progress_bar_desc, "default-custom")
+
+        swifter.swifter.DEFAULT_KWARGS.update({"npartitions": 9, "progress_bar_desc": "dict-custom"})
+        df_slice = df.iloc[:2]
+        self.assertEqual(df_slice.swifter._npartitions, 9)
+        self.assertEqual(df_slice.swifter.groupby("g")._npartitions, 9)
+        self.assertEqual(df_slice.swifter.groupby("g")._progress_bar_desc, "dict-custom")
+
+        df_large = pd.DataFrame({"g": np.arange(30), "x": np.arange(30)})
+        chunks = df_large.swifter.set_npartitions(5).groupby("g")._get_chunks()
+        self.assertEqual(len(chunks), 5)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            _ = pd.DataFrame({"x": [1, 2]}, index=[0, 0])
+        self.assertEqual(len(caught), 0)
+
     def test_stdout_redirected(self):
         LOG.info("test_stdout_redirected")
         print_messages = subprocess.check_output(
@@ -949,6 +1028,30 @@ class TestPandasTransformation(TestSwifter):
         pd_val = df.rolling(1).apply(math_agg_foo, raw=True)
         swifter_val = df.swifter.set_npartitions(4).rolling(1).apply(math_agg_foo, raw=True)
         self.assertEqual(pd_val, swifter_val)  # equality test
+
+    def test_rolling_without_axis_kwarg(self):
+        LOG.info("test_rolling_without_axis_kwarg")
+        df_pd = pd.DataFrame({"a": [0, 1, 2], "b": [0, 1, 2]})
+        pd_val = df_pd.rolling(1).apply(math_agg_foo, raw=True)
+        swifter_val = (
+            df_pd.swifter.set_npartitions(2).progress_bar(enable=False).rolling(1).apply(math_agg_foo, raw=True)
+        )
+        swifter_parallel_val = (
+            df_pd.swifter.set_npartitions(2)
+            .set_dask_scheduler("threads")
+            .force_parallel(True)
+            .progress_bar(enable=False)
+            .rolling(1, axis=0)
+            .apply(math_agg_foo, raw=True)
+        )
+        self.assertEqual(pd_val, swifter_val)
+        self.assertEqual(pd_val, swifter_parallel_val)
+
+        series_pd = df_pd["a"]
+        self.assertEqual(
+            series_pd.rolling(2).apply(math_agg_foo, raw=True),
+            series_pd.swifter.set_npartitions(2).progress_bar(enable=False).rolling(2).apply(math_agg_foo, raw=True),
+        )
 
     def test_resample_apply_on_empty_dataframe(self):
         LOG.info("test_resample_apply_on_empty_dataframe")
