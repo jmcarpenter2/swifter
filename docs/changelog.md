@@ -12,7 +12,7 @@
   - `set_defaults` no longer patches the pandas `DataFrame`/`Series` constructors. Its defaults now apply to `.swifter` calls on dataframes created before it was called, and swifter no longer emits warnings for dataframes it isn't used on (https://github.com/jmcarpenter2/swifter/issues/223)
   - Thank you to @M-Colley for this fix
 * Functions are vectorized when their vectorized result differs from the element-by-element result only in the last bits of a float (within a relative 1e-9), or contains NaN. Previously such functions fell back to a much slower path
-* Packaging: compatible with setuptools>=78, and releases now include a wheel
+* Packaging: compatible with setuptools>=78, releases now include a wheel, and the PyPI project page shows the README
   - Thank you to @saboya for the setuptools fix
 * CI tests against pandas 2 and pandas 3 on Linux and Windows. Speed comparisons are kept separate from correctness tests
 
