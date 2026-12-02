@@ -881,6 +881,30 @@ class TestPandasTransformation(TestSwifter):
         swifter_val = df.swifter.set_npartitions(4).rolling(1).apply(math_agg_foo, raw=True)
         self.assertEqual(pd_val, swifter_val)  # equality test
 
+    def test_rolling_without_axis_kwarg(self):
+        LOG.info("test_rolling_without_axis_kwarg")
+        df_pd = pd.DataFrame({"a": [0, 1, 2], "b": [0, 1, 2]})
+        pd_val = df_pd.rolling(1).apply(math_agg_foo, raw=True)
+        swifter_val = (
+            df_pd.swifter.set_npartitions(2).progress_bar(enable=False).rolling(1).apply(math_agg_foo, raw=True)
+        )
+        swifter_parallel_val = (
+            df_pd.swifter.set_npartitions(2)
+            .set_dask_scheduler("threads")
+            .force_parallel(True)
+            .progress_bar(enable=False)
+            .rolling(1, axis=0)
+            .apply(math_agg_foo, raw=True)
+        )
+        self.assertEqual(pd_val, swifter_val)
+        self.assertEqual(pd_val, swifter_parallel_val)
+
+        series_pd = df_pd["a"]
+        self.assertEqual(
+            series_pd.rolling(2).apply(math_agg_foo, raw=True),
+            series_pd.swifter.set_npartitions(2).progress_bar(enable=False).rolling(2).apply(math_agg_foo, raw=True),
+        )
+
     def test_resample_apply_on_empty_dataframe(self):
         LOG.info("test_resample_apply_on_empty_dataframe")
         df = pd.DataFrame(columns=["x", "y"], index=pd.date_range(start="2020/01/01", periods=0))
