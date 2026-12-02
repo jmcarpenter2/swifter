@@ -11,7 +11,7 @@
 ## 1. `swifter.set_defaults`
 
 Allows for upfront configuration of swifter settings. Set once, re-use across all dataframe swifter invocations.
-**NOTE: You must set the defaults before creating the dataframe because this entrypoint is part of the `__init__`.**
+**NOTE: The defaults apply to every `.swifter` call made after `set_defaults`, including on dataframes created earlier. On pandas < 3.0, a dataframe whose `.swifter` was already used keeps the settings it had at that point.**
 
 ```python
 from swifter import set_defaults

@@ -19,10 +19,10 @@ git-tag: ## Tag in git from VERSION file then push tag up to origin
 	git tag $(VERSION_TAG)
 	git push --tag
 
-release-production-pypi: ## Builds and publishes the version to PyPi
-	python3 setup.py build sdist
-	twine upload dist/swifter-${VERSION_TAG}.tar.gz
-	rm -r dist && rm -r build
+release-production-pypi: ## Builds the sdist and wheel and publishes them to PyPi
+	python3 -m build
+	twine upload dist/swifter-${VERSION_TAG}.tar.gz dist/swifter-${VERSION_TAG}-py3-none-any.whl
+	rm -rf dist build
 
 release-production: git-tag release-production-pypi
 
