@@ -585,22 +585,43 @@ if RAY_INSTALLED:  # noqa: C901
             self._subset_columns = key
             return self
 
+        def _get_group_key_values(self):
+            if self._grpby_index:
+                return self._obj_pd.index
+            if self._by is not None:
+                first_by = self._by[0] if isinstance(self._by, (list, tuple)) else self._by
+                if isinstance(first_by, (pd.Series, pd.Index, np.ndarray)):
+                    return first_by
+                if first_by not in self._obj_pd.columns and first_by in self._obj_pd.index.names:
+                    return self._obj_pd.index.get_level_values(first_by)
+                return self._obj_pd[first_by]
+            level = self._grpby_kwargs.get("level")
+            if level is not None:
+                first_level = level[0] if isinstance(level, (list, tuple)) else level
+                return self._obj_pd.index.get_level_values(first_level)
+            raise TypeError("You have to supply one of 'by' and 'level'")
+
+        def _build_groupby(self, df, by):
+            kwargs = dict(self._grpby_kwargs)
+            if self._axis not in (0, "index", None):
+                kwargs["axis"] = self._axis
+            grpby = df.groupby(by, **kwargs)
+            return grpby if self._subset_columns is None else grpby[self._subset_columns]
+
         # NOTE: All credit for the Ray Groupby Apply logic goes to github user @diditforlulz273
         # NOTE: He provided a gist which I adapted to work in swifter's codebase
         # NOTE: https://gist.github.com/diditforlulz273/06ffa5f5b1c00830671ce0330851352f
         def _get_chunks(self):
-            subset_df = self._obj_pd.index if self._grpby_index else self._obj_pd[self._by[0]]
-            unique_groups = subset_df.unique()
+            subset_df = self._get_group_key_values()
+            unique_groups = subset_df.unique() if hasattr(subset_df, "unique") else pd.unique(subset_df)
             n_splits = min(len(unique_groups), self._npartitions)
             splits = np.array_split(unique_groups, n_splits)
-            return [self._obj_pd.loc[subset_df.isin(splits[x])] for x in range(n_splits)]
+            return [self._obj_pd.loc[pd.Index(subset_df).isin(splits[x])] for x in range(n_splits)]
 
         @ray.remote
         def _ray_groupby_apply_chunk(self, chunk, func, *args, **kwds):
             by = chunk.index if self._grpby_index else self._by
-            grpby = chunk.groupby(by, axis=self._axis, **self._grpby_kwargs)
-            grpby = grpby if self._subset_columns is None else grpby[self._subset_columns]
-            return grpby.apply(func, *args, **kwds)
+            return self._build_groupby(chunk, by).apply(func, *args, **kwds)
 
         def _ray_submit_apply(self, chunks, func, *args, **kwds):
             import ray
@@ -633,7 +654,7 @@ if RAY_INSTALLED:  # noqa: C901
             """
             # if the transformed dataframe is empty or very small, return early using Pandas
             if not self._nrows or self._nrows <= GROUPBY_MAX_ROWS_PANDAS_DEFAULT:
-                return self._obj_pd.groupby(self._by, axis=self._axis, **self._grpby_kwargs).apply(func, *args, **kwds)
+                return self._build_groupby(self._obj_pd, self._by).apply(func, *args, **kwds)
 
             # Swifter logic can't accurately estimate groupby applies, so always parallelize
             return self._ray_apply(func, *args, **kwds)

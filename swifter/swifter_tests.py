@@ -951,6 +951,75 @@ class TestPandasDataFrame(TestSwifter):
         swifter_val = df.swifter.force_parallel(True).groupby("g").apply(clean_text_foo)
         self.assertSeriesEqual(pd_val, swifter_val, "Swifter output does not equal Pandas output")  # equality test
 
+    def test_groupby_level_apply_over_5000_rows(self):
+        LOG.info("test_groupby_level_apply_over_5000_rows")
+        import importlib.machinery
+        import types
+        from unittest.mock import patch
+
+        index = pd.MultiIndex.from_tuples(
+            [(i, j, k) for i in range(11) for j in range(31) for k in range(15)],
+            names=["level_0", "level_1", "level_2"],
+        )
+        df = pd.DataFrame(
+            {f"col{col}": np.arange(len(index)) + col for col in range(3)},
+            index=index,
+        ).iloc[: GROUPBY_MAX_ROWS_PANDAS_DEFAULT + 1]
+
+        fake_ray = types.ModuleType("ray")
+        fake_ray.__spec__ = importlib.machinery.ModuleSpec("ray", None)
+
+        def fake_remote(fn):
+            fn.remote = fn
+            return fn
+
+        fake_ray.remote = fake_remote
+        fake_ray.put = lambda x: x
+        fake_ray.get = lambda xs: xs
+        fake_ray.wait = lambda refs, num_returns=1: (refs[:num_returns], refs[num_returns:])
+
+        try:
+            if not RAY_INSTALLED:
+                with patch.dict(sys.modules, {"ray": fake_ray}), warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    importlib.reload(swifter.base)
+                    importlib.reload(swifter.swifter)
+                    importlib.reload(swifter)
+                    self._assert_groupby_level_apply(df)
+            else:
+                self._assert_groupby_level_apply(df)
+        finally:
+            if not RAY_INSTALLED:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    importlib.reload(swifter.base)
+                    importlib.reload(swifter.swifter)
+                    importlib.reload(swifter)
+
+    def _assert_groupby_level_apply(self, df):
+        expected = df.groupby(level=0, group_keys=False).apply(lambda x: x)
+        actual = df.swifter.progress_bar(False).groupby(level=0, group_keys=False).apply(lambda x: x)
+        self.assertDataFrameEqual(expected, actual, "Swifter level=0 groupby output does not equal Pandas output")
+
+        expected_named = df.groupby(level="level_0").apply(lambda x: x.sum())
+        actual_named = df.swifter.progress_bar(False).groupby(level="level_0").apply(lambda x: x.sum())
+        self.assertDataFrameEqual(
+            expected_named, actual_named, "Swifter level='level_0' groupby output does not equal Pandas output"
+        )
+
+        expected_multi = df.groupby(level=[0, 1]).apply(lambda x: x.sum())
+        actual_multi = df.swifter.progress_bar(False).groupby(level=[0, 1]).apply(lambda x: x.sum())
+        self.assertDataFrameEqual(
+            expected_multi, actual_multi, "Swifter level=[0, 1] groupby output does not equal Pandas output"
+        )
+
+        small_df = df.iloc[:100]
+        expected_small = small_df.groupby(level=0)["col0"].apply(lambda x: x.sum())
+        actual_small = small_df.swifter.progress_bar(False).groupby(level=0)["col0"].apply(lambda x: x.sum())
+        self.assertSeriesEqual(
+            expected_small, actual_small, "Swifter small level=0 subset groupby output does not equal Pandas output"
+        )
+
 
 class TestPandasTransformation(TestSwifter):
     def test_rolling_apply_on_empty_dataframe(self):
