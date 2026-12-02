@@ -156,9 +156,10 @@ class _SwifterObject(_SwifterBaseObject):
             "center": center,
             "win_type": win_type,
             "on": on,
-            "axis": axis,
             "closed": closed,
         }
+        if axis not in (0, "index", None):
+            kwds["axis"] = axis
         return Rolling(
             self._obj,
             npartitions=self._npartitions,
@@ -729,6 +730,12 @@ class Transformation(_SwifterObject):
 
 
 class Rolling(Transformation):
+    _DASK_UNSUPPORTED_KWDS = frozenset({"on", "closed", "axis"})
+
+    @classmethod
+    def _dask_rolling_kwds(cls, kwds):
+        return {k: v for k, v in kwds.items() if k not in cls._DASK_UNSUPPORTED_KWDS}
+
     def __init__(
         self,
         pandas_obj,
@@ -751,19 +758,25 @@ class Rolling(Transformation):
             allow_dask_on_strings=allow_dask_on_strings,
             force_parallel=force_parallel,
         )
+        if kwds.get("axis") in (0, "index", None):
+            kwds.pop("axis", None)
         self._rolling_kwds = kwds.copy()
         self._comparison_pd = self._obj_pd.iloc[: self._SAMPLE_SIZE]
         self._sample_pd = self._sample_pd.rolling(**kwds)
         self._obj_pd = self._obj_pd.rolling(**kwds)
-        self._obj_dd = self._obj_dd.rolling(**{k: v for k, v in kwds.items() if k not in ["on", "closed"]})
+        self._obj_dd = (
+            self._obj_dd.rolling(**self._dask_rolling_kwds(kwds)) if (self._nrows and "axis" not in kwds) else None
+        )
 
     def _parallel_apply(self, func, *args, **kwds):
         try:
+            if self._obj_dd is None:
+                raise ValueError("Dask rolling is unavailable for the requested configuration.")
             # check that the dask rolling apply matches the pandas apply
             with suppress_stdout_stderr_logging():
                 tmp_df = (
                     dd.from_pandas(self._comparison_pd, npartitions=self._npartitions)
-                    .rolling(**{k: v for k, v in self._rolling_kwds.items() if k not in ["on", "closed"]})
+                    .rolling(**self._dask_rolling_kwds(self._rolling_kwds))
                     .apply(func, *args, **kwds)
                     .compute(scheduler=self._scheduler)
                 )
