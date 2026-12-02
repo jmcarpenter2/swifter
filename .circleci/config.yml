@@ -5,6 +5,7 @@ orbs:
 
 # Job names say what each job runs on: <kind>-<os>-py<python>-pandas<major>.
 # Every test job checks its Python and pandas versions first, so a name can't silently go stale.
+# modin requires pandas<3, so its tests run only in correctness-linux-py39-pandas2 (they skip elsewhere).
 #
 # Required checks: lint-black and the correctness-* jobs (equality checks only; speed is logged, not asserted).
 # Not required: timing-*, which asserts that swifter beats pandas and depends on machine load.
@@ -35,12 +36,21 @@ commands:
             pip install -r docker/requirements-dev.txt "pandas<3"
 
   install-pandas3-requirements:
+    description: Install swifter's dependencies with pandas 3 (no modin, which requires pandas<3)
+    parameters:
+      python_cmd:
+        type: string
+        default: python
+      shell:
+        type: string
+        default: /bin/bash -eo pipefail
     steps:
       - run:
           name: Install requirements (pandas 3)
+          shell: << parameters.shell >>
           command: |
-            pip install --upgrade pip
-            pip install "pandas>=3" "dask[dataframe]" psutil tqdm ipywidgets ray
+            << parameters.python_cmd >> -m pip install --upgrade pip
+            << parameters.python_cmd >> -m pip install "pandas>=3" "dask[dataframe]" psutil tqdm ipywidgets ray
 
   check-versions:
     description: Fail fast if the Python or pandas version doesn't match the job name
@@ -122,7 +132,7 @@ jobs:
           command: |
             python -m unittest swifter/swifter_tests.py
 
-  correctness-windows-py312-pandas2:
+  correctness-windows-py312-pandas3:
     working_directory: ~/repo
     executor:
       name: win/default
@@ -144,14 +154,12 @@ jobs:
               /c/Python312/python.exe -m venv .venv
             fi
             .venv/Scripts/python -m pip install --upgrade pip
-      - run:
-          name: Install requirements (pandas 2)
+      - install-pandas3-requirements:
+          python_cmd: .venv/Scripts/python
           shell: bash.exe
-          command: |
-            .venv/Scripts/python -m pip install -r docker/requirements-windows.txt "pandas<3"
       - check-versions:
           python: "3.12"
-          pandas_major: "2"
+          pandas_major: "3"
           python_cmd: .venv/Scripts/python
           shell: bash.exe
       - run:
@@ -184,5 +192,5 @@ workflows:
       - lint-black
       - correctness-linux-py39-pandas2
       - correctness-linux-py312-pandas3
-      - correctness-windows-py312-pandas2
+      - correctness-windows-py312-pandas3
       - timing-linux-py312-pandas3
