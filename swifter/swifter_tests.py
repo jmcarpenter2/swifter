@@ -25,6 +25,9 @@ SWIFTER_TEST_MODE = os.environ.get("SWIFTER_TEST_MODE", "correctness").strip().l
 if SWIFTER_TEST_MODE not in ("correctness", "timing"):
     raise ValueError(f"SWIFTER_TEST_MODE must be 'correctness' or 'timing', got {SWIFTER_TEST_MODE!r}")
 TIMING_MODE = SWIFTER_TEST_MODE == "timing"
+# Speed comparisons run without progress bars on either side: a per-element tqdm bar can cost more than the work.
+# Correctness mode keeps them on, so the progress bar code paths are still exercised.
+PROGRESS_BAR = not TIMING_MODE
 
 
 LOG = logging.getLogger(__name__)
@@ -97,6 +100,11 @@ def _month_end_alias():
 
 
 MONTH_END = _month_end_alias()
+
+
+def baseline_apply(obj, *args, **kwds):
+    """pandas apply for a speed baseline, with a tqdm progress bar only when swifter's is on too (PROGRESS_BAR)."""
+    return obj.progress_apply(*args, **kwds) if PROGRESS_BAR else obj.apply(*args, **kwds)
 
 
 def run_if_modin_installed(cls):
@@ -528,13 +536,15 @@ class TestPandasSeries(TestSwifter):
 
         tqdm.pandas(desc="Pandas Vec math apply ~ Series")
         start_pd = time.time()
-        pd_val = series.progress_apply(math_vec_square)
+        pd_val = baseline_apply(series, math_vec_square)
         end_pd = time.time()
         pd_time = end_pd - start_pd
 
         start_swifter = time.time()
         swifter_val = (
-            series.swifter.set_npartitions(4).progress_bar(desc="Vec math apply ~ Series").apply(math_vec_square)
+            series.swifter.set_npartitions(4)
+            .progress_bar(enable=PROGRESS_BAR, desc="Vec math apply ~ Series")
+            .apply(math_vec_square)
         )
         end_swifter = time.time()
         swifter_time = end_swifter - start_swifter
@@ -551,14 +561,14 @@ class TestPandasSeries(TestSwifter):
 
         tqdm.pandas(desc="Pandas Nonvec math apply ~ Series")
         start_pd = time.time()
-        pd_val = series.progress_apply(math_foo, compare_to=1)
+        pd_val = baseline_apply(series, math_foo, compare_to=1)
         end_pd = time.time()
         pd_time = end_pd - start_pd
 
         start_swifter = time.time()
         swifter_val = (
             series.swifter.set_npartitions(4)
-            .progress_bar(desc="Nonvec math apply ~ Series")
+            .progress_bar(enable=PROGRESS_BAR, desc="Nonvec math apply ~ Series")
             .apply(math_foo, compare_to=1)
         )
         end_swifter = time.time()
@@ -568,7 +578,6 @@ class TestPandasSeries(TestSwifter):
         if self.ncores > 1:  # speed test
             self.assertFaster(swifter_time, pd_time)
 
-    @timing_test
     def test_vectorized_force_parallel_math_apply_on_large_series(self):
         LOG.info("test_vectorized_force_parallel_math_apply_on_large_series")
         df = pd.DataFrame({"x": np.random.normal(size=2_000_000)})
@@ -660,13 +669,15 @@ class TestPandasDataFrame(TestSwifter):
 
         tqdm.pandas(desc="Pandas Vec math apply ~ DF")
         start_pd = time.time()
-        pd_val = df.progress_apply(math_vec_multiply, axis=1)
+        pd_val = baseline_apply(df, math_vec_multiply, axis=1)
         end_pd = time.time()
         pd_time = end_pd - start_pd
 
         start_swifter = time.time()
         swifter_val = (
-            df.swifter.set_npartitions(4).progress_bar(desc="Vec math apply ~ DF").apply(math_vec_multiply, axis=1)
+            df.swifter.set_npartitions(4)
+            .progress_bar(enable=PROGRESS_BAR, desc="Vec math apply ~ DF")
+            .apply(math_vec_multiply, axis=1)
         )
         end_swifter = time.time()
         swifter_time = end_swifter - start_swifter
@@ -682,14 +693,14 @@ class TestPandasDataFrame(TestSwifter):
 
         tqdm.pandas(desc="Pandas Nonvec math apply + broadcast ~ DF")
         start_pd = time.time()
-        pd_val = df.progress_apply(math_agg_foo, axis=1, result_type="broadcast")
+        pd_val = baseline_apply(df, math_agg_foo, axis=1, result_type="broadcast")
         end_pd = time.time()
         pd_time = end_pd - start_pd
 
         start_swifter = time.time()
         swifter_val = (
             df.swifter.set_npartitions(4)
-            .progress_bar(desc="Nonvec math apply + broadcast ~ DF")
+            .progress_bar(enable=PROGRESS_BAR, desc="Nonvec math apply + broadcast ~ DF")
             .apply(math_agg_foo, axis=1, result_type="broadcast")
         )
         end_swifter = time.time()
@@ -706,14 +717,14 @@ class TestPandasDataFrame(TestSwifter):
 
         tqdm.pandas(desc="Pandas Nonvec math apply + reduce ~ DF")
         start_pd = time.time()
-        pd_val = df.progress_apply(math_agg_foo, axis=1, result_type="reduce")
+        pd_val = baseline_apply(df, math_agg_foo, axis=1, result_type="reduce")
         end_pd = time.time()
         pd_time = end_pd - start_pd
 
         start_swifter = time.time()
         swifter_val = (
             df.swifter.set_npartitions(4)
-            .progress_bar(desc="Nonvec math apply + reduce ~ DF")
+            .progress_bar(enable=PROGRESS_BAR, desc="Nonvec math apply + reduce ~ DF")
             .apply(math_agg_foo, axis=1, result_type="reduce")
         )
         end_swifter = time.time()
@@ -735,7 +746,7 @@ class TestPandasDataFrame(TestSwifter):
 
         tqdm.pandas(desc="Pandas Nonvec text apply ~ DF")
         start_pd = time.time()
-        pd_val = df.progress_apply(text_foo, axis=1)
+        pd_val = baseline_apply(df, text_foo, axis=1)
         end_pd = time.time()
         pd_time = end_pd - start_pd
 
@@ -743,7 +754,7 @@ class TestPandasDataFrame(TestSwifter):
         swifter_val = (
             df.swifter.allow_dask_on_strings(True)
             .set_npartitions(4)
-            .progress_bar(desc="Nonvec Dask text apply ~ DF")
+            .progress_bar(enable=PROGRESS_BAR, desc="Nonvec Dask text apply ~ DF")
             .apply(text_foo, axis=1)
         )
         end_swifter = time.time()
@@ -753,7 +764,6 @@ class TestPandasDataFrame(TestSwifter):
         if self.ncores > 1:  # speed test
             self.assertFaster(swifter_time, pd_time)
 
-    @timing_test
     def test_vectorized_force_parallel_math_apply_on_large_dataframe(self):
         LOG.info("test_vectorized_force_parallel_math_apply_on_large_dataframe")
         df = pd.DataFrame(
@@ -801,7 +811,9 @@ class TestPandasDataFrame(TestSwifter):
 
         start_swifter = time.time()
         swifter_val = (
-            df.swifter.set_npartitions(4).progress_bar(desc="Vec math applymap ~ DF").applymap(math_vec_square)
+            df.swifter.set_npartitions(4)
+            .progress_bar(enable=PROGRESS_BAR, desc="Vec math applymap ~ DF")
+            .applymap(math_vec_square)
         )
         end_swifter = time.time()
         swifter_time = end_swifter - start_swifter
@@ -810,7 +822,6 @@ class TestPandasDataFrame(TestSwifter):
         if self.ncores > 1:  # speed test
             self.assertFaster(swifter_time, pd_time)
 
-    @timing_test
     def test_vectorized_force_parallel_math_applymap_on_large_dataframe(self):
         LOG.info("test_vectorized_force_parallel_math_applymap_on_large_dataframe")
         df = pd.DataFrame(
@@ -857,7 +868,11 @@ class TestPandasDataFrame(TestSwifter):
         pd_time = end_pd - start_pd
 
         start_swifter = time.time()
-        swifter_val = df.swifter.set_npartitions(4).progress_bar(desc="Nonvec math applymap ~ DF").applymap(math_foo)
+        swifter_val = (
+            df.swifter.set_npartitions(4)
+            .progress_bar(enable=PROGRESS_BAR, desc="Nonvec math applymap ~ DF")
+            .applymap(math_foo)
+        )
         end_swifter = time.time()
         swifter_time = end_swifter - start_swifter
 
@@ -1179,7 +1194,7 @@ class TestPandasTransformation(TestSwifter):
         swifter_val = (
             df.swifter.set_npartitions(10)
             .rolling("3min")
-            .progress_bar(desc="Nonvec math apply ~ Rolling DF")
+            .progress_bar(enable=PROGRESS_BAR, desc="Nonvec math apply ~ Rolling DF")
             .apply(math_agg_foo, raw=True)
         )
         end_swifter = time.time()
@@ -1237,7 +1252,7 @@ class TestPandasTransformation(TestSwifter):
         swifter_val = (
             df.swifter.set_npartitions(4)
             .resample("3min")
-            .progress_bar(desc="Nonvec math apply ~ Resample DF")
+            .progress_bar(enable=PROGRESS_BAR, desc="Nonvec math apply ~ Resample DF")
             .apply(math_agg_foo)
         )
         end_swifter = time.time()
@@ -1247,7 +1262,6 @@ class TestPandasTransformation(TestSwifter):
         if self.ncores > 1:  # speed test
             self.assertFaster(swifter_time, pd_time)
 
-    @timing_test
     def test_nonvectorized_force_parallel_math_apply_on_large_resampler_dataframe(self):
         LOG.info("test_nonvectorized_force_parallel_math_apply_on_large_resampler_dataframe")
         df = pd.DataFrame(
