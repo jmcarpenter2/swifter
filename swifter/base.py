@@ -21,6 +21,28 @@ RAY_INSTALLED = importlib.util.find_spec("ray") is not None
 SAMPLE_SIZE = 1000
 N_REPEATS = 3
 
+# A vectorized function and the same function applied element by element can differ in the last bits of a float,
+# e.g. Python's x**2 and numpy's x**2 on some platforms. Accept a vectorized sample within this relative tolerance.
+VECTORIZED_RTOL = 1e-9
+
+
+def vectorized_sample_matches(expected, actual):
+    """
+    Whether a vectorized function's sample result matches the element-by-element (apply) sample result.
+    Floats are compared within VECTORIZED_RTOL and NaN matches NaN; everything else must be exactly equal.
+    """
+    if not hasattr(actual, "shape") or np.shape(expected) != np.shape(actual):
+        return False
+    expected, actual = np.asarray(expected), np.asarray(actual)
+    numeric, floating = "biufc", "fc"
+    if (
+        expected.dtype.kind in numeric
+        and actual.dtype.kind in numeric
+        and (expected.dtype.kind in floating or actual.dtype.kind in floating)
+    ):
+        return bool(np.allclose(expected, actual, rtol=VECTORIZED_RTOL, atol=0, equal_nan=True))
+    return bool(np.array_equal(expected, actual))
+
 
 @contextmanager
 def suppress_stdout_stderr_logging():
