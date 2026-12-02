@@ -28,6 +28,21 @@ _BASE_DEFAULT_KWARGS = {
     "force_parallel": False,
 }
 DEFAULT_KWARGS = _BASE_DEFAULT_KWARGS.copy()
+
+# pandas 2.1 renamed DataFrame.applymap to DataFrame.map, and pandas 3.0 removed applymap
+_PANDAS_HAS_DATAFRAME_MAP = hasattr(pd.DataFrame, "map")
+
+
+def _pandas_map(df, func):
+    """Elementwise map of a pandas DataFrame, with whichever method this pandas version provides"""
+    return df.map(func) if _PANDAS_HAS_DATAFRAME_MAP else df.applymap(func)
+
+
+def _convert_dtype_kwds(convert_dtype):
+    """pandas 3.0 removed Series.apply(convert_dtype=...), so only forward it when it is not the default (True)"""
+    return {} if convert_dtype is True else {"convert_dtype": convert_dtype}
+
+
 _UNSET = object()
 
 GROUPBY_MAX_ROWS_PANDAS_DEFAULT = 5000
@@ -175,11 +190,9 @@ class _SwifterObject(_SwifterBaseObject):
         """
         kwds = {
             "rule": rule,
-            "axis": axis,
             "closed": closed,
             "label": label,
             "convention": convention,
-            "kind": kind,
             "base": base,
             "on": on,
             "level": level,
@@ -188,6 +201,11 @@ class _SwifterObject(_SwifterBaseObject):
         }
         if not base:
             kwds.pop("base")
+        # pandas 3.0 removed resample's axis and kind arguments, so only forward them when they are not the defaults
+        if axis not in (0, "index", None):
+            kwds["axis"] = axis
+        if kind is not None:
+            kwds["kind"] = kind
         if loffset is not None:
             kwds.update({"loffset": loffset})
 
@@ -209,16 +227,16 @@ class SeriesAccessor(_SwifterObject):
     def _wrapped_apply(self, func, convert_dtype=True, args=(), **kwds):
         def wrapped():
             with suppress_stdout_stderr_logging():
-                self._obj.iloc[self._SAMPLE_INDEX].apply(func, convert_dtype=convert_dtype, args=args, **kwds)
+                self._obj.iloc[self._SAMPLE_INDEX].apply(func, **_convert_dtype_kwds(convert_dtype), args=args, **kwds)
 
         return wrapped
 
     def _pandas_apply(self, df, func, convert_dtype, *args, **kwds):
         if self._progress_bar:
             tqdm.pandas(desc=self._progress_bar_desc or "Pandas Apply")
-            return df.progress_apply(func, convert_dtype=convert_dtype, args=args, **kwds)
+            return df.progress_apply(func, **_convert_dtype_kwds(convert_dtype), args=args, **kwds)
         else:
-            return df.apply(func, convert_dtype=convert_dtype, args=args, **kwds)
+            return df.apply(func, **_convert_dtype_kwds(convert_dtype), args=args, **kwds)
 
     def _dask_map_partitions(self, df, func, meta, *args, **kwds):
         return (
@@ -232,8 +250,8 @@ class SeriesAccessor(_SwifterObject):
             dd.from_pandas(df, npartitions=self._npartitions)
             .apply(
                 lambda x: func(x, *args, **kwds),
-                convert_dtype=convert_dtype,
                 meta=meta,
+                **_convert_dtype_kwds(convert_dtype),
             )
             .compute(scheduler=self._scheduler)
         )
@@ -241,7 +259,7 @@ class SeriesAccessor(_SwifterObject):
     def _parallel_apply(self, func, convert_dtype, *args, **kwds):
         sample = self._obj.iloc[self._SAMPLE_INDEX]
         with suppress_stdout_stderr_logging():
-            meta = sample.apply(func, convert_dtype=convert_dtype, args=args, **kwds)
+            meta = sample.apply(func, **_convert_dtype_kwds(convert_dtype), args=args, **kwds)
         try:
             # check that the dask map partitions matches the pandas apply
             with suppress_stdout_stderr_logging():
@@ -275,7 +293,7 @@ class SeriesAccessor(_SwifterObject):
 
         # if the series is empty, return early using Pandas
         if not self._nrows:
-            return self._obj.apply(func, convert_dtype=convert_dtype, args=args, **kwds)
+            return self._obj.apply(func, **_convert_dtype_kwds(convert_dtype), args=args, **kwds)
 
         # If parallel processing is forced by the user, then skip the logic and apply dask
         if self._force_parallel:
@@ -293,7 +311,7 @@ class SeriesAccessor(_SwifterObject):
         try:  # try to vectorize
             with suppress_stdout_stderr_logging():
                 tmp_df = func(sample, *args, **kwds)
-                sample_df = sample.apply(func, convert_dtype=convert_dtype, args=args, **kwds)
+                sample_df = sample.apply(func, **_convert_dtype_kwds(convert_dtype), args=args, **kwds)
                 self._validate_apply(
                     np.array_equal(sample_df, tmp_df) & (hasattr(tmp_df, "shape")) & (sample_df.shape == tmp_df.shape),
                     error_message=("Vectorized function sample doesn't match pandas apply sample."),
@@ -423,30 +441,36 @@ class DataFrameAccessor(_SwifterObject):
     def _wrapped_applymap(self, func):
         def wrapped():
             with suppress_stdout_stderr_logging():
-                self._obj.iloc[self._SAMPLE_INDEX].applymap(func)
+                _pandas_map(self._obj.iloc[self._SAMPLE_INDEX], func)
 
         return wrapped
 
     def _pandas_applymap(self, df, func):
-        if self._progress_bar:
-            tqdm.pandas(desc=self._progress_bar_desc or "Pandas Apply")
-            applymap_func = df.progress_applymap
-        else:
-            applymap_func = df.applymap
+        if not self._progress_bar:
+            return _pandas_map(df, func)
 
-        return applymap_func(func)
+        # tqdm's progress_applymap calls DataFrame.applymap, which pandas 3.0 removed, so count elements ourselves
+        with tqdm(desc=self._progress_bar_desc or "Pandas Apply", total=df.size) as pbar:
+
+            def func_with_progress(x):
+                result = func(x)
+                pbar.update(1)
+                return result
+
+            return _pandas_map(df, func_with_progress)
 
     def _dask_applymap(self, df, func, meta):
+        # map_partitions works across dask versions, unlike dask's own applymap/map
         return (
             dd.from_pandas(df, npartitions=self._npartitions)
-            .applymap(func, meta=meta)
+            .map_partitions(_pandas_map, func, meta=meta)
             .compute(scheduler=self._scheduler)
         )
 
     def _parallel_applymap(self, func):
         sample = self._obj.iloc[self._SAMPLE_INDEX]
         with suppress_stdout_stderr_logging():
-            meta = sample.applymap(func)
+            meta = _pandas_map(sample, func)
         try:
             with suppress_stdout_stderr_logging():
                 # check that the dask apply matches the pandas apply
@@ -471,7 +495,7 @@ class DataFrameAccessor(_SwifterObject):
 
         # If there are no rows return early using Pandas
         if not self._nrows:
-            return self._obj.applymap(func)
+            return _pandas_map(self._obj, func)
 
         # If parallel processing is forced by the user, then skip the logic and apply dask
         if self._force_parallel:
@@ -485,7 +509,7 @@ class DataFrameAccessor(_SwifterObject):
         try:  # try to vectorize
             with suppress_stdout_stderr_logging():
                 tmp_df = func(sample)
-                sample_df = sample.applymap(func)
+                sample_df = _pandas_map(sample, func)
                 self._validate_apply(
                     np.array_equal(sample_df, tmp_df) & (sample_df.shape == tmp_df.shape),
                     error_message=("Vectorized function sample does not match pandas apply sample."),
@@ -503,6 +527,12 @@ class DataFrameAccessor(_SwifterObject):
                 return self._parallel_applymap(func)
             else:  # use pandas
                 return self._pandas_applymap(self._obj, func)
+
+    def map(self, func):
+        """
+        Map the function elementwise over the DataFrame using swifter (same as swifter.applymap)
+        """
+        return self.applymap(func)
 
     def groupby(
         self, by=None, axis=0, level=None, as_index=True, sort=True, group_keys=True, observed=False, dropna=True

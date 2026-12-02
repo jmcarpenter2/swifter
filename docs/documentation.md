@@ -117,12 +117,15 @@ NOTE: docstring taken from pandas documentation.
 
 The new dataframe/series with the function applied as quickly as possible
 
-## 4. `pandas.DataFrame.swifter.applymap`
+## 4. `pandas.DataFrame.swifter.applymap` / `pandas.DataFrame.swifter.map`
 
 Efficiently applymap any function to a pandas dataframe in the fastest available manner. Applymap is elementwise.
 
+`swifter.map` is the same method under the name pandas uses since 2.1 (pandas 3.0 removed `DataFrame.applymap`). Both work on every supported pandas version.
+
 ```python
 def pandas.DataFrame.swifter.applymap(func)
+def pandas.DataFrame.swifter.map(func)
 ```
 
 ## 5. `pandas.DataFrame.swifter.groupby.apply`

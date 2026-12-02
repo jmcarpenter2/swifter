@@ -17,7 +17,14 @@ from .swifter import RAY_INSTALLED, GROUPBY_MAX_ROWS_PANDAS_DEFAULT
 
 from tqdm.auto import tqdm
 
-WINDOWS_CI = "windows" in os.environ.get("CIRCLE_JOB", "")
+# SWIFTER_TEST_MODE selects which checks run:
+#   "correctness" (default): every test runs, but speed comparisons are only logged, never asserted.
+#   "timing": only tests decorated with @timing_test run, and their speed comparisons are asserted.
+# Speed comparisons depend on the machine and its load, so they are kept out of the required CI checks.
+SWIFTER_TEST_MODE = os.environ.get("SWIFTER_TEST_MODE", "correctness").strip().lower()
+if SWIFTER_TEST_MODE not in ("correctness", "timing"):
+    raise ValueError(f"SWIFTER_TEST_MODE must be 'correctness' or 'timing', got {SWIFTER_TEST_MODE!r}")
+TIMING_MODE = SWIFTER_TEST_MODE == "timing"
 
 
 LOG = logging.getLogger(__name__)
@@ -69,6 +76,29 @@ def clean_text_foo(row):
     return text
 
 
+def timing_test(func):
+    """Mark a test whose speed comparison runs only in timing mode (SWIFTER_TEST_MODE=timing)."""
+    func._swifter_timing_test = True
+    return func
+
+
+def pandas_map(df, func):
+    """Elementwise DataFrame map: DataFrame.map on pandas>=2.1, DataFrame.applymap before that."""
+    return df.map(func) if hasattr(pd.DataFrame, "map") else df.applymap(func)
+
+
+def _month_end_alias():
+    """pandas 2.2 renamed the month-end alias "M" to "ME", and pandas 3.0 removed "M"."""
+    try:
+        pd.tseries.frequencies.to_offset("ME")
+        return "ME"
+    except ValueError:
+        return "M"
+
+
+MONTH_END = _month_end_alias()
+
+
 def run_if_modin_installed(cls):
     # if modin is installed, run the test/test suite
     if importlib.util.find_spec("modin") is not None:
@@ -86,11 +116,12 @@ def run_if_ray_installed(func):
 
 
 class TestSwifter(unittest.TestCase):
-    def assertLessLinux(self, a, b, msg=None):
-        if WINDOWS_CI:
-            pass
+    def assertFaster(self, swifter_time, baseline_time, msg=None):
+        """Assert swifter beat the baseline, only in timing mode; otherwise just log the comparison."""
+        if TIMING_MODE:
+            self.assertLess(swifter_time, baseline_time, msg=msg)
         else:
-            super().assertLess(a, b, msg=msg)
+            LOG.info(f"Speed comparison not asserted: swifter={swifter_time:.2f}s baseline={baseline_time:.2f}s")
 
     def assertSeriesEqual(self, a, b, msg):
         try:
@@ -132,6 +163,8 @@ class TestSwifter(unittest.TestCase):
         return md
 
     def setUp(self):
+        if TIMING_MODE and not getattr(getattr(self, self._testMethodName), "_swifter_timing_test", False):
+            self.skipTest("not a timing test (SWIFTER_TEST_MODE=timing)")
         LOG.info(f"Version {swifter.__version__}")
         self.addTypeEqualityFunc(pd.Series, self.assertSeriesEqual)
         self.addTypeEqualityFunc(pd.DataFrame, self.assertDataFrameEqual)
@@ -169,7 +202,7 @@ class TestSetup(TestSwifter):
             pd.DataFrame(
                 {"x": np.arange(0, 10)},
                 index=pd.date_range("2019-01-1", "2020-01-1", periods=10),
-            ).swifter.resample("3T"),
+            ).swifter.resample("3min"),
         ]:
             swifter_df._npartitions == expected_npartitions
             swifter_df._dask_threshold == expected_dask_threshold
@@ -224,13 +257,13 @@ class TestSetup(TestSwifter):
                 pd.DataFrame(
                     {"x": np.arange(0, 10)},
                     index=pd.date_range("2019-01-1", "2020-01-1", periods=10),
-                ).swifter.resample("3T"),
+                ).swifter.resample("3min"),
             ],
             [
                 pd.DataFrame(
                     {"x": np.arange(0, 10)},
                     index=pd.date_range("2019-01-1", "2020-01-1", periods=10),
-                ).swifter.resample("3T"),
+                ).swifter.resample("3min"),
                 pd.DataFrame().swifter,
             ],
         ]:
@@ -272,7 +305,7 @@ class TestSetup(TestSwifter):
                 pd.DataFrame(
                     {"x": np.arange(0, 10)},
                     index=pd.date_range("2019-01-1", "2020-01-1", periods=10),
-                ).swifter.resample("3T"),
+                ).swifter.resample("3min"),
             ],
             [None, 1000, 1001, 1002],
             [cpu_count() * 2, 1000, 1001, 1002],
@@ -297,7 +330,7 @@ class TestSetup(TestSwifter):
             pd.DataFrame(
                 {"x": np.arange(0, 10)},
                 index=pd.date_range("2019-01-1", "2020-01-1", periods=10),
-            ).swifter.resample("3T"),
+            ).swifter.resample("3min"),
         ]:
             before = swifter_df._dask_threshold
             swifter_df.set_dask_threshold(expected)
@@ -318,7 +351,7 @@ class TestSetup(TestSwifter):
             pd.DataFrame(
                 {"x": np.arange(0, 10)},
                 index=pd.date_range("2019-01-1", "2020-01-1", periods=10),
-            ).swifter.resample("3T"),
+            ).swifter.resample("3min"),
         ]:
             before = swifter_df._scheduler
             swifter_df.set_dask_scheduler(expected)
@@ -339,7 +372,7 @@ class TestSetup(TestSwifter):
             pd.DataFrame(
                 {"x": np.arange(0, 10)},
                 index=pd.date_range("2019-01-1", "2020-01-1", periods=10),
-            ).swifter.resample("3T"),
+            ).swifter.resample("3min"),
         ]:
             before = swifter_df._progress_bar
             swifter_df.progress_bar(expected)
@@ -487,6 +520,7 @@ class TestPandasSeries(TestSwifter):
         swifter_val = series.swifter.progress_bar(enable=False).apply(math_foo, compare_to=1)
         self.assertEqual(pd_val, swifter_val)  # equality test
 
+    @timing_test
     def test_vectorized_math_apply_on_large_series(self):
         LOG.info("test_vectorized_math_apply_on_large_series")
         df = pd.DataFrame({"x": np.random.normal(size=10_000_000)})
@@ -507,8 +541,9 @@ class TestPandasSeries(TestSwifter):
 
         self.assertEqual(pd_val, swifter_val)  # equality test
         if self.ncores > 1:  # speed test
-            self.assertLessLinux(swifter_time, pd_time)
+            self.assertFaster(swifter_time, pd_time)
 
+    @timing_test
     def test_nonvectorized_math_apply_on_large_series(self):
         LOG.info("test_nonvectorized_math_apply_on_large_series")
         df = pd.DataFrame({"x": np.random.normal(size=10_000_000)})
@@ -531,8 +566,9 @@ class TestPandasSeries(TestSwifter):
 
         self.assertEqual(pd_val, swifter_val)  # equality test
         if self.ncores > 1:  # speed test
-            self.assertLessLinux(swifter_time, pd_time)
+            self.assertFaster(swifter_time, pd_time)
 
+    @timing_test
     def test_vectorized_force_parallel_math_apply_on_large_series(self):
         LOG.info("test_vectorized_force_parallel_math_apply_on_large_series")
         df = pd.DataFrame({"x": np.random.normal(size=2_000_000)})
@@ -556,7 +592,7 @@ class TestPandasSeries(TestSwifter):
 
         self.assertEqual(pd_val, swifter_val)  # equality test
         if self.ncores > 1:  # speed test
-            self.assertLessLinux(swifter_time, pd_time)
+            self.assertFaster(swifter_time, pd_time)
 
 
 class TestPandasDataFrame(TestSwifter):
@@ -570,7 +606,7 @@ class TestPandasDataFrame(TestSwifter):
     def test_applymap_on_empty_dataframe(self):
         LOG.info("test_applymap_on_empty_dataframe")
         df = pd.DataFrame(columns=["x", "y"])
-        pd_val = df.applymap(math_vec_square)
+        pd_val = pandas_map(df, math_vec_square)
         swifter_val = df.swifter.applymap(math_vec_square)
         self.assertEqual(pd_val, swifter_val)  # equality test
 
@@ -612,6 +648,7 @@ class TestPandasDataFrame(TestSwifter):
         swifter_val = df.swifter.progress_bar(enable=False).apply(math_agg_foo)
         self.assertEqual(pd_val, swifter_val)  # equality test
 
+    @timing_test
     def test_vectorized_math_apply_on_large_dataframe(self):
         LOG.info("test_vectorized_math_apply_on_large_dataframe")
         df = pd.DataFrame(
@@ -636,8 +673,9 @@ class TestPandasDataFrame(TestSwifter):
 
         self.assertEqual(pd_val, swifter_val)  # equality test
         if self.ncores > 1:  # speed test
-            self.assertLessLinux(swifter_time, pd_time)
+            self.assertFaster(swifter_time, pd_time)
 
+    @timing_test
     def test_nonvectorized_math_apply_on_large_dataframe_broadcast(self):
         LOG.info("test_nonvectorized_math_apply_on_large_dataframe_broadcast")
         df = pd.DataFrame({"x": np.random.normal(size=500_000), "y": np.random.uniform(size=500_000)})
@@ -659,8 +697,9 @@ class TestPandasDataFrame(TestSwifter):
 
         self.assertEqual(pd_val, swifter_val)  # equality test
         if self.ncores > 1:  # speed test
-            self.assertLessLinux(swifter_time, pd_time)
+            self.assertFaster(swifter_time, pd_time)
 
+    @timing_test
     def test_nonvectorized_math_apply_on_large_dataframe_reduce(self):
         LOG.info("test_nonvectorized_math_apply_on_large_dataframe_reduce")
         df = pd.DataFrame({"x": np.random.normal(size=250_000), "y": np.random.uniform(size=250_000)})
@@ -682,8 +721,9 @@ class TestPandasDataFrame(TestSwifter):
 
         self.assertEqual(pd_val, swifter_val)  # equality test
         if self.ncores > 1:  # speed test
-            self.assertLessLinux(swifter_time, pd_time)
+            self.assertFaster(swifter_time, pd_time)
 
+    @timing_test
     def test_nonvectorized_text_dask_apply_on_large_dataframe(self):
         LOG.info("test_nonvectorized_text_dask_apply_on_large_dataframe")
         df = pd.DataFrame(
@@ -711,8 +751,9 @@ class TestPandasDataFrame(TestSwifter):
 
         self.assertEqual(pd_val, swifter_val)  # equality test
         if self.ncores > 1:  # speed test
-            self.assertLessLinux(swifter_time, pd_time)
+            self.assertFaster(swifter_time, pd_time)
 
+    @timing_test
     def test_vectorized_force_parallel_math_apply_on_large_dataframe(self):
         LOG.info("test_vectorized_force_parallel_math_apply_on_large_dataframe")
         df = pd.DataFrame(
@@ -740,8 +781,9 @@ class TestPandasDataFrame(TestSwifter):
 
         self.assertEqual(pd_val, swifter_val)  # equality test
         if self.ncores > 1:  # speed test
-            self.assertLessLinux(swifter_time, pd_time)
+            self.assertFaster(swifter_time, pd_time)
 
+    @timing_test
     def test_vectorized_math_applymap_on_large_dataframe(self):
         LOG.info("test_vectorized_math_applymap_on_large_dataframe")
         df = pd.DataFrame(
@@ -753,7 +795,7 @@ class TestPandasDataFrame(TestSwifter):
 
         tqdm.pandas(desc="Pandas Vec math applymap ~ DF")
         start_pd = time.time()
-        pd_val = df.progress_applymap(math_vec_square)
+        pd_val = pandas_map(df, math_vec_square)
         end_pd = time.time()
         pd_time = end_pd - start_pd
 
@@ -766,8 +808,9 @@ class TestPandasDataFrame(TestSwifter):
 
         self.assertEqual(pd_val, swifter_val)  # equality test
         if self.ncores > 1:  # speed test
-            self.assertLessLinux(swifter_time, pd_time)
+            self.assertFaster(swifter_time, pd_time)
 
+    @timing_test
     def test_vectorized_force_parallel_math_applymap_on_large_dataframe(self):
         LOG.info("test_vectorized_force_parallel_math_applymap_on_large_dataframe")
         df = pd.DataFrame(
@@ -779,7 +822,7 @@ class TestPandasDataFrame(TestSwifter):
 
         tqdm.pandas(desc="Pandas Vec math applymap ~ DF")
         start_pd = time.time()
-        pd_val = df.progress_applymap(math_vec_square)
+        pd_val = pandas_map(df, math_vec_square)
         end_pd = time.time()
         pd_time = end_pd - start_pd
 
@@ -795,8 +838,9 @@ class TestPandasDataFrame(TestSwifter):
 
         self.assertEqual(pd_val, swifter_val)  # equality test
         if self.ncores > 1:  # speed test
-            self.assertLessLinux(swifter_time, pd_time)
+            self.assertFaster(swifter_time, pd_time)
 
+    @timing_test
     def test_nonvectorized_math_applymap_on_large_dataframe(self):
         LOG.info("test_nonvectorized_math_applymap_on_large_dataframe")
         df = pd.DataFrame(
@@ -808,7 +852,7 @@ class TestPandasDataFrame(TestSwifter):
 
         tqdm.pandas(desc="Pandas Nonvec math applymap ~ DF")
         start_pd = time.time()
-        pd_val = df.progress_applymap(math_foo)
+        pd_val = pandas_map(df, math_foo)
         end_pd = time.time()
         pd_time = end_pd - start_pd
 
@@ -819,21 +863,37 @@ class TestPandasDataFrame(TestSwifter):
 
         self.assertEqual(pd_val, swifter_val)  # equality test
         if self.ncores > 1:  # speed test
-            self.assertLessLinux(swifter_time, pd_time)
+            self.assertFaster(swifter_time, pd_time)
 
     def test_nonvectorized_math_applymap_on_small_dataframe(self):
         LOG.info("test_nonvectorized_math_applymap_on_small_dataframe")
         df = pd.DataFrame({"x": np.random.normal(size=1000), "y": np.random.uniform(size=1000)})
-        pd_val = df.applymap(math_foo)
+        pd_val = pandas_map(df, math_foo)
         swifter_val = df.swifter.set_npartitions(4).applymap(math_foo)
         self.assertEqual(pd_val, swifter_val)  # equality test
 
     def test_nonvectorized_math_applymap_on_small_dataframe_no_progress_bar(self):
         LOG.info("test_nonvectorized_math_applymap_on_small_dataframe_no_progress_bar")
         df = pd.DataFrame({"x": np.random.normal(size=1000), "y": np.random.uniform(size=1000)})
-        pd_val = df.applymap(math_foo)
+        pd_val = pandas_map(df, math_foo)
         swifter_val = df.swifter.progress_bar(enable=False).applymap(math_foo)
         self.assertEqual(pd_val, swifter_val)  # equality test
+
+    def test_nonvectorized_force_parallel_math_applymap_on_small_dataframe(self):
+        LOG.info("test_nonvectorized_force_parallel_math_applymap_on_small_dataframe")
+        df = pd.DataFrame({"x": np.random.normal(size=1000), "y": np.random.uniform(size=1000)})
+        pd_val = pandas_map(df, math_foo)
+        swifter_val = (
+            df.swifter.set_npartitions(2).force_parallel(enable=True).progress_bar(enable=False).applymap(math_foo)
+        )
+        self.assertEqual(pd_val, swifter_val)  # equality test
+
+    def test_map_matches_applymap(self):
+        LOG.info("test_map_matches_applymap")
+        df = pd.DataFrame({"x": np.random.normal(size=1000), "y": np.random.uniform(size=1000)})
+        pd_val = pandas_map(df, math_foo)
+        self.assertEqual(pd_val, df.swifter.map(math_foo))  # equality test
+        self.assertEqual(pd_val, df.swifter.progress_bar(enable=False).map(math_foo))  # equality test
 
     @run_if_ray_installed
     def test_vectorized_math_groupby_apply_on_small_dataframe(self):
@@ -1102,6 +1162,7 @@ class TestPandasTransformation(TestSwifter):
         )
         self.assertEqual(pd_val, swifter_val)  # equality test
 
+    @timing_test
     def test_nonvectorized_math_apply_on_large_rolling_dataframe(self):
         LOG.info("test_nonvectorized_math_apply_on_large_rolling_dataframe")
         df = pd.DataFrame(
@@ -1110,14 +1171,14 @@ class TestPandasTransformation(TestSwifter):
         )
 
         start_pd = time.time()
-        pd_val = df.rolling("3T").apply(math_agg_foo, raw=True)
+        pd_val = df.rolling("3min").apply(math_agg_foo, raw=True)
         end_pd = time.time()
         pd_time = end_pd - start_pd
 
         start_swifter = time.time()
         swifter_val = (
             df.swifter.set_npartitions(10)
-            .rolling("3T")
+            .rolling("3min")
             .progress_bar(desc="Nonvec math apply ~ Rolling DF")
             .apply(math_agg_foo, raw=True)
         )
@@ -1126,7 +1187,7 @@ class TestPandasTransformation(TestSwifter):
 
         self.assertEqual(pd_val, swifter_val)  # equality test
         if self.ncores > 1:  # speed test
-            self.assertLessLinux(swifter_time, pd_time)
+            self.assertFaster(swifter_time, pd_time)
 
     def test_vectorized_force_parallel_math_apply_on_large_rolling_dataframe(self):
         LOG.info("test_vectorized_force_parallel_math_apply_on_large_rolling_dataframe")
@@ -1150,15 +1211,16 @@ class TestPandasTransformation(TestSwifter):
             {"x": np.arange(0, 1000)},
             index=pd.date_range("2019-01-1", "2020-01-1", periods=1000),
         )
-        pd_val = df.resample("1M").apply(math_agg_foo)
+        pd_val = df.resample(f"1{MONTH_END}").apply(math_agg_foo)
         swifter_val = (
             df.swifter.set_npartitions(4)
-            .resample("1M")
+            .resample(f"1{MONTH_END}")
             .progress_bar(desc="Nonvec math apply ~ Resample DF")
             .apply(math_agg_foo)
         )
         self.assertEqual(pd_val, swifter_val)  # equality test
 
+    @timing_test
     def test_nonvectorized_math_apply_on_large_resampler_dataframe(self):
         LOG.info("test_nonvectorized_math_apply_on_large_resampler_dataframe")
         df = pd.DataFrame(
@@ -1167,14 +1229,14 @@ class TestPandasTransformation(TestSwifter):
         )
 
         start_pd = time.time()
-        pd_val = df.resample("3T").apply(math_agg_foo)
+        pd_val = df.resample("3min").apply(math_agg_foo)
         end_pd = time.time()
         pd_time = end_pd - start_pd
 
         start_swifter = time.time()
         swifter_val = (
             df.swifter.set_npartitions(4)
-            .resample("3T")
+            .resample("3min")
             .progress_bar(desc="Nonvec math apply ~ Resample DF")
             .apply(math_agg_foo)
         )
@@ -1183,8 +1245,9 @@ class TestPandasTransformation(TestSwifter):
 
         self.assertEqual(pd_val, swifter_val)  # equality test
         if self.ncores > 1:  # speed test
-            self.assertLessLinux(swifter_time, pd_time)
+            self.assertFaster(swifter_time, pd_time)
 
+    @timing_test
     def test_nonvectorized_force_parallel_math_apply_on_large_resampler_dataframe(self):
         LOG.info("test_nonvectorized_force_parallel_math_apply_on_large_resampler_dataframe")
         df = pd.DataFrame(
@@ -1193,7 +1256,7 @@ class TestPandasTransformation(TestSwifter):
         )
 
         start_pd = time.time()
-        pd_val = df.resample("3T").apply(math_agg_foo)
+        pd_val = df.resample("3min").apply(math_agg_foo)
         end_pd = time.time()
         pd_time = end_pd - start_pd
 
@@ -1201,7 +1264,7 @@ class TestPandasTransformation(TestSwifter):
         swifter_val = (
             df.swifter.set_npartitions(4)
             .force_parallel(True)
-            .resample("3T")
+            .resample("3min")
             .progress_bar(desc="Force Parallel ~ Nonvec math apply ~ Resample DF")
             .apply(math_agg_foo)
         )
@@ -1210,7 +1273,7 @@ class TestPandasTransformation(TestSwifter):
 
         self.assertEqual(pd_val, swifter_val)  # equality test
         if self.ncores > 1:  # speed test
-            self.assertLessLinux(swifter_time, pd_time)
+            self.assertFaster(swifter_time, pd_time)
 
 
 @run_if_modin_installed
@@ -1349,6 +1412,7 @@ class TestModinDataFrame(TestSwifter):
         swifter_val = df.swifter.set_npartitions(4).apply(text_foo, axis=1)
         self.assertEqual(md_val, swifter_val)  # equality test
 
+    @timing_test
     def test_vectorized_modin_apply_on_large_dataframe(self):
         LOG.info("test_vectorized_modin_apply_on_large_dataframe")
         md = self.modinSetUp()
@@ -1374,4 +1438,4 @@ class TestModinDataFrame(TestSwifter):
 
         self.assertEqual(md_val, swifter_val)  # equality test
         self.assertEqual(md_pd_val, swifter_pd_val)  # equality test after converting to pandas
-        self.assertLessLinux(swifter_time, md_time)  # speed test
+        self.assertFaster(swifter_time, md_time)  # speed test
