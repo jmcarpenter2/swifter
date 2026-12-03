@@ -9,6 +9,8 @@ orbs:
 #
 # Required checks: lint-black and the correctness-* jobs (equality checks only; speed is logged, not asserted).
 # Not required: timing-*, which asserts that swifter beats pandas and depends on machine load.
+#   timing-* runs on every branch except master, so master's pipeline (and the README's CircleCI badge,
+#   which shows master) is green exactly when lint and correctness pass.
 # Which checks are required is set in GitHub branch protection for master, not in this file.
 # SWIFTER_TEST_MODE is read by swifter/swifter_tests.py ("correctness" is the default).
 
@@ -196,4 +198,7 @@ workflows:
       - correctness-linux-py39-pandas2
       - correctness-linux-py312-pandas3
       - correctness-windows-py312-pandas3
-      - timing-linux-py312-pandas3
+      - timing-linux-py312-pandas3:
+          filters:
+            branches:
+              ignore: master
