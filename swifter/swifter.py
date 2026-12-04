@@ -536,10 +536,22 @@ class DataFrameAccessor(_SwifterObject):
         return self.applymap(func)
 
     def groupby(
-        self, by=None, axis=0, level=None, as_index=True, sort=True, group_keys=True, observed=False, dropna=True
+        self,
+        by=None,
+        axis=0,
+        level=None,
+        as_index=True,
+        sort=True,
+        group_keys=True,
+        observed=False,
+        dropna=True,
+        *,
+        ray_num_cpus=None,
     ):
         """
-        Create a swifter groupby object
+        Create a swifter groupby object.
+
+        Set ray_num_cpus to cap the logical CPUs of the local Ray runtime.
         """
         grpby_kwargs = {
             "level": level,
@@ -561,6 +573,7 @@ class DataFrameAccessor(_SwifterObject):
                 progress_bar_desc=self._progress_bar_desc or "Ray GroupBy Apply",
                 allow_dask_on_strings=self._allow_dask_on_strings,
                 force_parallel=self._force_parallel,
+                ray_num_cpus=ray_num_cpus,
                 **grpby_kwargs,
             )
         else:
@@ -587,8 +600,13 @@ if RAY_INSTALLED:  # noqa: C901
             progress_bar_desc=_UNSET,
             allow_dask_on_strings=_UNSET,
             force_parallel=_UNSET,
+            ray_num_cpus=None,
             **grpby_kwargs,
         ):
+            if ray_num_cpus is not None and (
+                isinstance(ray_num_cpus, bool) or not isinstance(ray_num_cpus, (int, np.integer)) or ray_num_cpus < 1
+            ):
+                raise ValueError("ray_num_cpus must be a positive integer")
             resolved_desc = (
                 DEFAULT_KWARGS["progress_bar_desc"] or "Ray GroupBy Apply"
                 if progress_bar_desc is _UNSET
@@ -610,6 +628,7 @@ if RAY_INSTALLED:  # noqa: C901
             self._grpby_index = self._obj_pd.index.equals(self._by)
             self._axis = axis
             self._grpby_kwargs = grpby_kwargs
+            self._ray_num_cpus = ray_num_cpus
             self._subset_columns = None
 
         def __getitem__(self, key):
@@ -673,6 +692,11 @@ if RAY_INSTALLED:  # noqa: C901
             import ray
 
             chunks = self._get_chunks()
+            if self._ray_num_cpus is not None:
+                if not ray.is_initialized():
+                    ray.init(num_cpus=int(self._ray_num_cpus))
+                elif ray.cluster_resources().get("CPU", 0) > self._ray_num_cpus:
+                    raise RuntimeError("Ray is already initialized with more CPUs than ray_num_cpus allows.")
             ray_submit_apply = partial(self._ray_submit_apply, chunks=chunks, func=func, *args, **kwds)
             apply_chunks = (
                 self._ray_progress_apply(ray_submit_apply, len(chunks)) if self._progress_bar else ray_submit_apply()
