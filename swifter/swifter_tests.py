@@ -6,6 +6,7 @@ import subprocess
 import time
 import logging
 import warnings
+from unittest.mock import patch
 from psutil import cpu_count
 
 import numpy as np
@@ -692,6 +693,22 @@ class TestPandasSeries(TestSwifter):
 
 
 class TestPandasDataFrame(TestSwifter):
+    def test_force_parallel_passes_positional_apply_arguments(self):
+        df = pd.DataFrame({"x": [1, 2, 3, 4], "key": [0, 1, 0, 1]})
+        lookup = pd.DataFrame({"value": [10, 20]})
+
+        def calculate(row, values, factor, adjustment, *, offset):
+            return (row["x"] + values.at[row["key"], "value"]) * factor + adjustment + offset
+
+        args = (lookup, 2, 3)
+        expected = df.apply(calculate, axis=1, args=args, offset=4)
+        accessor = df.swifter.set_npartitions(2).force_parallel().set_dask_scheduler("threads").progress_bar(False)
+        with patch.object(accessor, "_pandas_apply", wraps=accessor._pandas_apply) as fallback:
+            result = accessor.apply(calculate, axis=1, args=args, offset=4)
+
+        fallback.assert_not_called()
+        self.assertEqual(expected, result)
+
     def test_apply_on_empty_dataframe(self):
         LOG.info("test_apply_on_empty_dataframe")
         df = pd.DataFrame(columns=["x", "y"])
