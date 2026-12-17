@@ -1113,6 +1113,41 @@ class TestPandasDataFrame(TestSwifter):
         swifter_val = df.swifter.force_parallel(True).groupby("g").apply(clean_text_foo)
         self.assertSeriesEqual(pd_val, swifter_val, "Swifter output does not equal Pandas output")  # equality test
 
+    @run_if_ray_installed
+    def test_groupby_ray_cpu_limit(self):
+        from contextlib import ExitStack
+        from unittest.mock import patch
+
+        rows = GROUPBY_MAX_ROWS_PANDAS_DEFAULT + 1
+        df = pd.DataFrame({"group": np.arange(rows) % 2, "value": np.arange(rows)})
+        grouped = df.swifter.progress_bar(False).groupby("group", ray_num_cpus=2)
+        expected = df.groupby("group")[["value"]].sum()
+
+        with ExitStack() as stack:
+            stack.enter_context(patch("ray.is_initialized", side_effect=(False, True, True)))
+            init = stack.enter_context(patch("ray.init"))
+            stack.enter_context(patch("ray.cluster_resources", side_effect=({"CPU": 2}, {"CPU": 4})))
+            stack.enter_context(patch.object(grouped, "_ray_submit_apply", return_value=[expected]))
+            stack.enter_context(patch("ray.get", side_effect=lambda results: results))
+            pd.testing.assert_frame_equal(grouped.apply(sum), expected)
+            pd.testing.assert_frame_equal(grouped.apply(sum), expected)
+            with self.assertRaisesRegex(RuntimeError, "already initialized"):
+                grouped.apply(sum)
+
+        init.assert_called_once_with(num_cpus=2)
+
+    @run_if_ray_installed
+    def test_groupby_ray_cpu_limit_on_small_data(self):
+        from unittest.mock import patch
+
+        df = pd.DataFrame({"group": [0, 1, 0], "value": [1, 2, 3]})
+        with self.assertRaisesRegex(ValueError, "positive integer"):
+            df.swifter.groupby("group", ray_num_cpus=0)
+        with patch("ray.init") as init:
+            grouped = df.swifter.groupby("group", ray_num_cpus=2)["value"]
+            pd.testing.assert_series_equal(grouped.apply(sum), df.groupby("group")["value"].apply(sum))
+        init.assert_not_called()
+
     def test_groupby_level_apply_over_5000_rows(self):
         LOG.info("test_groupby_level_apply_over_5000_rows")
         import importlib.machinery
