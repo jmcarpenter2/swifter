@@ -130,21 +130,24 @@ def pandas.DataFrame.swifter.map(func)
 
 ## 5. `pandas.DataFrame.swifter.groupby.apply`
 
-Applies over a resampler object on the original series/dataframe in the fastest available manner.
+Groups a DataFrame and applies a function to each group.
 
 ```python
 def pandas.DataFrame.swifter.groupby(
-        by,
+        by=None,
         axis=0,
         level=None,
         as_index=True,
         sort=True,
         group_keys=True,
-        squeeze=False,
         observed=False,
-        dropna=True
+        dropna=True,
+        *,
+        ray_num_cpus=None,
     ).apply(func, *args, **kwds)
 ```
+
+Use `df.swifter.groupby("group", ray_num_cpus=2).apply(func)` to limit a new local Ray runtime to two logical CPUs. If Ray is already running, its CPU capacity must be at or below the requested limit. Small DataFrames use pandas directly.
 
 ## 6. `pandas.DataFrame.swifter.rolling.apply`
 

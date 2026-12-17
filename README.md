@@ -76,6 +76,17 @@ df['outCol'] = df[['inCol1', 'inCol2', 'inCol3']].swifter.apply(my_func,
 ![Alt text](/assets/multiprocessing_vs_single_compatible.png?raw=true)
 
 ## Highly performant, even for groupby applies
+
+Use the `swifter[groupby]` extra and access `.swifter` on the DataFrame before calling `.groupby()`.
+
+```python
+import pandas as pd
+import swifter
+
+df = pd.DataFrame({"team": ["a", "a", "b"], "points": [2, 3, 4]})
+totals = df.swifter.groupby("team")["points"].apply(lambda points: points.sum())
+```
+
 ![Alt text](/assets/groupby_parallel_vs_single_compatible.png?raw=true)
 
 See the [speed benchmark notebook](examples/swifter_speed_comparison.ipynb) for source of the above performance plots.
