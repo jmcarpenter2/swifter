@@ -241,14 +241,14 @@ class SeriesAccessor(_SwifterObject):
 
     def _dask_map_partitions(self, df, func, meta, *args, **kwds):
         return (
-            dd.from_pandas(df, npartitions=self._npartitions)
+            dd.from_pandas(df, npartitions=self._npartitions, sort=False)
             .map_partitions(func, *args, meta=meta, **kwds)
             .compute(scheduler=self._scheduler)
         )
 
     def _dask_apply(self, df, func, convert_dtype, meta, *args, **kwds):
         return (
-            dd.from_pandas(df, npartitions=self._npartitions)
+            dd.from_pandas(df, npartitions=self._npartitions, sort=False)
             .apply(
                 lambda x: func(x, *args, **kwds),
                 meta=meta,
@@ -354,7 +354,7 @@ class DataFrameAccessor(_SwifterObject):
 
     def _dask_apply(self, df, func, axis, raw, result_type, meta, *args, **kwds):
         return (
-            dd.from_pandas(df, npartitions=self._npartitions)
+            dd.from_pandas(df, npartitions=self._npartitions, sort=False)
             .apply(
                 func,
                 *args,
@@ -375,7 +375,7 @@ class DataFrameAccessor(_SwifterObject):
             with suppress_stdout_stderr_logging():
                 # check that the dask apply matches the pandas apply
                 tmp_df = (
-                    dd.from_pandas(sample, npartitions=self._npartitions)
+                    dd.from_pandas(sample, npartitions=self._npartitions, sort=False)
                     .apply(
                         func,
                         *args,
@@ -463,7 +463,7 @@ class DataFrameAccessor(_SwifterObject):
     def _dask_applymap(self, df, func, meta):
         # map_partitions works across dask versions, unlike dask's own applymap/map
         return (
-            dd.from_pandas(df, npartitions=self._npartitions)
+            dd.from_pandas(df, npartitions=self._npartitions, sort=False)
             .map_partitions(_pandas_map, func, meta=meta)
             .compute(scheduler=self._scheduler)
         )
@@ -794,8 +794,12 @@ class Rolling(Transformation):
         self._comparison_pd = self._obj_pd.iloc[: self._SAMPLE_SIZE]
         self._sample_pd = self._sample_pd.rolling(**kwds)
         self._obj_pd = self._obj_pd.rolling(**kwds)
+        # dask sorts by index, which changes a rolling window over the rows of an index that is not sorted
+        sorted_index = pandas_obj.index.is_monotonic_increasing
         self._obj_dd = (
-            self._obj_dd.rolling(**self._dask_rolling_kwds(kwds)) if (self._nrows and "axis" not in kwds) else None
+            self._obj_dd.rolling(**self._dask_rolling_kwds(kwds))
+            if (self._nrows and "axis" not in kwds and sorted_index)
+            else None
         )
 
     def _parallel_apply(self, func, *args, **kwds):
