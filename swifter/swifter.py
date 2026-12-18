@@ -357,10 +357,10 @@ class DataFrameAccessor(_SwifterObject):
             dd.from_pandas(df, npartitions=self._npartitions, sort=False)
             .apply(
                 func,
-                *args,
                 axis=axis,
                 raw=raw,
                 result_type=result_type,
+                args=args,
                 meta=meta,
                 **kwds,
             )
