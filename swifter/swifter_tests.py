@@ -106,6 +106,13 @@ def clean_text_foo(row):
     return text
 
 
+def _index_with_swapped_labels(n):
+    """Index that is sorted except for two adjacent labels, so a sample of the rows is usually sorted."""
+    idx = np.arange(n)
+    idx[[n // 2, n // 2 + 1]] = idx[[n // 2 + 1, n // 2]]
+    return idx
+
+
 def timing_test(func):
     """Mark a test whose speed comparison runs only in timing mode (SWIFTER_TEST_MODE=timing)."""
     func._swifter_timing_test = True
@@ -617,6 +624,22 @@ class TestPandasSeries(TestSwifter):
         swifter_val = series.swifter.progress_bar(enable=False).apply(math_foo, compare_to=1)
         self.assertEqual(pd_val, swifter_val)  # equality test
 
+    def test_apply_on_series_with_unsorted_index_keeps_row_order(self):
+        LOG.info("test_apply_on_series_with_unsorted_index_keeps_row_order")
+        shuffled = pd.Series(np.random.normal(size=1000), index=np.random.permutation(1000))
+        swapped = pd.Series(np.random.normal(size=1000), index=_index_with_swapped_labels(1000))
+        for series in (shuffled, swapped):  # the sample of `swapped` has a sorted index
+            for func in (math_foo, math_vec_square):  # the dask apply route and the map_partitions route
+                pd_val = series.apply(func)
+                swifter_val = (
+                    series.swifter.set_npartitions(4)
+                    .force_parallel(True)
+                    .set_dask_scheduler("threads")
+                    .progress_bar(enable=False)
+                    .apply(func)
+                )
+                self.assertEqual(pd_val, swifter_val)  # equality test, checks the order of the index
+
     @timing_test
     def test_vectorized_math_apply_on_large_series(self):
         LOG.info("test_vectorized_math_apply_on_large_series")
@@ -999,6 +1022,19 @@ class TestPandasDataFrame(TestSwifter):
         self.assertEqual(pd_val, df.swifter.map(math_foo))  # equality test
         self.assertEqual(pd_val, df.swifter.progress_bar(enable=False).map(math_foo))  # equality test
 
+    def test_apply_and_map_on_dataframe_with_unsorted_index_keep_row_order(self):
+        LOG.info("test_apply_and_map_on_dataframe_with_unsorted_index_keep_row_order")
+        for index in (np.random.permutation(1000), _index_with_swapped_labels(1000)):
+            df = pd.DataFrame({"x": np.random.normal(size=1000), "y": np.random.uniform(size=1000)}, index=index)
+            swifter_df = (
+                df.swifter.set_npartitions(4)
+                .force_parallel(True)
+                .set_dask_scheduler("threads")
+                .progress_bar(enable=False)
+            )
+            self.assertEqual(df.apply(math_vec_multiply, axis=1), swifter_df.apply(math_vec_multiply, axis=1))
+            self.assertEqual(pandas_map(df, math_foo), swifter_df.map(math_foo))  # equality test
+
     @run_if_ray_installed
     def test_vectorized_math_groupby_apply_on_small_dataframe(self):
         LOG.info("test_vectorized_math_groupby_apply_on_small_dataframe")
@@ -1295,6 +1331,22 @@ class TestPandasTransformation(TestSwifter):
             series_pd.rolling(2).apply(math_agg_foo, raw=True),
             series_pd.swifter.set_npartitions(2).progress_bar(enable=False).rolling(2).apply(math_agg_foo, raw=True),
         )
+
+    def test_rolling_apply_on_series_with_unsorted_index_follows_row_order(self):
+        LOG.info("test_rolling_apply_on_series_with_unsorted_index_follows_row_order")
+        # the first rows have a sorted index, the sample of the dask check
+        index = np.r_[np.arange(300), np.arange(300, 1000)[::-1]]
+        series = pd.Series(np.arange(1000, dtype=float) ** 1.5, index=index)
+        pd_val = series.rolling(3).apply(math_agg_foo, raw=True)
+        swifter_val = (
+            series.swifter.set_npartitions(4)
+            .force_parallel(True)
+            .set_dask_scheduler("threads")
+            .progress_bar(enable=False)
+            .rolling(3)
+            .apply(math_agg_foo, raw=True)
+        )
+        self.assertEqual(pd_val, swifter_val)  # equality test, checks the order of the index and the values
 
     def test_resample_apply_on_empty_dataframe(self):
         LOG.info("test_resample_apply_on_empty_dataframe")
