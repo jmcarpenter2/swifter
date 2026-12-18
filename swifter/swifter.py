@@ -7,6 +7,7 @@ import pandas as pd
 from abc import abstractmethod
 from dask import dataframe as dd
 from functools import partial
+from inspect import signature
 from tqdm.auto import tqdm
 from .tqdm_dask_progressbar import TQDMDaskProgressBar
 
@@ -135,6 +136,11 @@ class _SwifterObject(_SwifterBaseObject):
         """
         self._force_parallel = enable
         return self
+
+    def expanding(self, *args, **kwds):
+        """Create an expanding window with pandas and optional apply progress."""
+        window = self._obj.expanding(*args, **kwds)
+        return Expanding(window, self._progress_bar, self._progress_bar_desc)
 
     def rolling(
         self,
@@ -781,6 +787,26 @@ class Transformation(_SwifterObject):
                 return self._obj_pd.progress_apply(func, *args, **kwds)
             else:
                 return self._obj_pd.apply(func, *args, **kwds)
+
+
+class Expanding:
+    def __init__(self, window, progress_bar, progress_bar_desc):
+        self._window = window
+        self._progress_bar = progress_bar
+        self._progress_bar_desc = progress_bar_desc
+
+    def apply(self, func, *args, **kwds):
+        """Apply a function to each expanding window with pandas."""
+        if self._progress_bar:
+            # tqdm accepts apply options as keywords, even when pandas accepts them positionally.
+            options = signature(self._window.apply).bind(func, *args, **kwds).arguments
+            engine = options.get("engine")
+            use_numba = engine == "numba" or (engine is None and getattr(pd.options.compute, "use_numba", False))
+            if not use_numba:
+                # Numba must compile the original callable, before any progress wrapper is added.
+                tqdm.pandas(desc=self._progress_bar_desc or "Pandas Apply")
+                return getattr(self._window, "progress_apply", self._window.apply)(**options)
+        return self._window.apply(func, *args, **kwds)
 
 
 class Rolling(Transformation):

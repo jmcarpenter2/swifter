@@ -1,3 +1,5 @@
+import contextlib
+import io
 import os
 import sys
 import importlib
@@ -1255,6 +1257,50 @@ class TestPandasDataFrame(TestSwifter):
 
 
 class TestPandasTransformation(TestSwifter):
+    def test_expanding_apply_matches_pandas(self):
+        series = pd.Series([3, np.nan, 1, 7], index=[40, 10, 30, 20])
+        df = pd.DataFrame({"x": series, "y": series * 2})
+
+        def summarize(window, scale, *, offset):
+            return np.nansum(window) * scale + offset
+
+        for obj in (series, df, df.iloc[:0]):
+            with self.subTest(type=type(obj).__name__, rows=len(obj)):
+                expected = obj.expanding(min_periods=2).apply(summarize, raw=True, args=(2,), kwargs={"offset": 1})
+                result = (
+                    obj.swifter.force_parallel()
+                    .progress_bar(False)
+                    .expanding(min_periods=2)
+                    .apply(summarize, raw=True, args=(2,), kwargs={"offset": 1})
+                )
+                self.assertEqual(expected, result)
+
+    def test_expanding_apply_shows_progress_when_enabled(self):
+        series = pd.Series([1, 2, 3])
+
+        def raw_sum(window):
+            self.assertIsInstance(window, np.ndarray)
+            return window.sum()
+
+        with contextlib.redirect_stderr(io.StringIO()) as progress:
+            result = series.swifter.progress_bar(desc="Expanding sum").expanding().apply(raw_sum, True)
+
+        self.assertIn("Expanding sum", progress.getvalue())
+        self.assertEqual(series.expanding().apply(raw_sum, raw=True), result)
+
+    @unittest.skipUnless(importlib.util.find_spec("numba"), "Numba is not installed")
+    def test_expanding_apply_preserves_numba_engine(self):
+        series = pd.Series([1, 2, 3])
+
+        def sum_of_squares(window):
+            return (window**2).sum()
+
+        expected = series.expanding().apply(sum_of_squares, raw=True, engine="numba")
+        window = series.swifter.progress_bar(True).expanding()
+        self.assertEqual(expected, window.apply(sum_of_squares, True, "numba"))
+        with pd.option_context("compute.use_numba", True):
+            self.assertEqual(expected, window.apply(sum_of_squares, raw=True))
+
     def test_rolling_apply_on_empty_dataframe(self):
         LOG.info("test_rolling_apply_on_empty_dataframe")
         df = pd.DataFrame(columns=["x", "y"])

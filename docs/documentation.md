@@ -270,3 +270,15 @@ df.swifter.force_parallel().apply(lambda x: x+1)
 
 This gives access to `modin.DataFrame.swifter.apply(...)` and `modin.Series.swifter.apply(...)`. This registers modin dataframes and series with swifter as accessors.
 * NOTE: This is only necessary if you import swifter BEFORE modin. If you import modin before swifter you do not need to execute this method.
+
+## 15. `pandas.DataFrame.swifter.expanding.apply`
+
+Apply a function to growing windows of a Series or DataFrame. Window and apply options are passed to pandas. Call `progress_bar()` before `expanding()` to configure progress with the Cython engine.
+
+Each window starts at the beginning of the data. Swifter uses pandas for expanding windows because Dask has no expanding-window operation. This also applies when `force_parallel()` is set.
+
+```python
+import numpy as np
+
+df.swifter.progress_bar(desc="Cumulative sum").expanding(min_periods=2).apply(np.sum, raw=True)
+```
