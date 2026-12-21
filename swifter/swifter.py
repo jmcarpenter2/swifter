@@ -374,19 +374,7 @@ class DataFrameAccessor(_SwifterObject):
         try:
             with suppress_stdout_stderr_logging():
                 # check that the dask apply matches the pandas apply
-                tmp_df = (
-                    dd.from_pandas(sample, npartitions=self._npartitions, sort=False)
-                    .apply(
-                        func,
-                        *args,
-                        axis=axis,
-                        raw=raw,
-                        result_type=result_type,
-                        meta=meta,
-                        **kwds,
-                    )
-                    .compute(scheduler=self._scheduler)
-                )
+                tmp_df = self._dask_apply(sample, func, axis, raw, result_type, meta, *args, **kwds)
                 self._validate_apply(
                     tmp_df.equals(meta),
                     error_message="Dask apply sample does not match pandas apply sample.",
