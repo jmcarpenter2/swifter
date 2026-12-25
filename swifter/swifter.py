@@ -847,7 +847,8 @@ class Rolling(Transformation):
                     return self._obj_dd.apply(func, *args, **kwds).compute(scheduler=self._scheduler)
             else:
                 return self._obj_dd.apply(func, *args, **kwds).compute(scheduler=self._scheduler)
-        except ERRORS_TO_HANDLE:
+        # dask raises NotImplementedError if the window is larger than a partition
+        except ERRORS_TO_HANDLE + (NotImplementedError,):
             if self._progress_bar:
                 tqdm.pandas(desc=self._progress_bar_desc or "Pandas Apply")
                 return self._obj_pd.progress_apply(func, *args, **kwds)
