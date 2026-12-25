@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+* `swifter.rolling(...).apply` falls back to pandas instead of raising `NotImplementedError` when the window is larger than a dask partition
+
 ## Version 1.4.1 -- 2026-12-02
 * Support pandas 3.0
   - `df.swifter.applymap` uses `DataFrame.map` on pandas 2.1+, since pandas 3.0 removed `DataFrame.applymap`. `df.swifter.map` is added as an alias. See https://github.com/jmcarpenter2/swifter/issues/227

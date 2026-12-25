@@ -1302,6 +1302,20 @@ class TestPandasTransformation(TestSwifter):
         )
         self.assertEqual(pd_val, swifter_val)  # equality test, checks the order of the index and the values
 
+    def test_rolling_window_larger_than_dask_partition_falls_back_to_pandas(self):
+        LOG.info("test_rolling_window_larger_than_dask_partition_falls_back_to_pandas")
+        series = pd.Series(np.arange(1000, dtype=float))
+        pd_val = series.rolling(300).apply(math_agg_foo, raw=True)
+        swifter_val = (
+            series.swifter.set_npartitions(4)
+            .force_parallel(True)
+            .set_dask_scheduler("threads")
+            .progress_bar(enable=False)
+            .rolling(300)
+            .apply(math_agg_foo, raw=True)
+        )
+        self.assertEqual(pd_val, swifter_val)  # equality test
+
     def test_resample_apply_on_empty_dataframe(self):
         LOG.info("test_resample_apply_on_empty_dataframe")
         df = pd.DataFrame(columns=["x", "y"], index=pd.date_range(start="2020/01/01", periods=0))
