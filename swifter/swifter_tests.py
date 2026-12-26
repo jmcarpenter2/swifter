@@ -1409,6 +1409,20 @@ class TestPandasTransformation(TestSwifter):
         )
         self.assertEqual(pd_val, swifter_val)  # equality test
 
+    def test_force_parallel_resample_with_coarse_rule(self):
+        LOG.info("test_force_parallel_resample_with_coarse_rule")
+        series = pd.Series(np.arange(3000.0), index=pd.date_range("2020-01-01", periods=3000, freq="7min"))
+
+        for obj in (series, series.to_frame("x")):
+            swifter_val = (
+                obj.swifter.set_npartitions(4)
+                .force_parallel(True)
+                .progress_bar(enable=False)
+                .resample("W")
+                .apply(math_agg_foo)
+            )
+            self.assertEqual(obj.resample("W").apply(math_agg_foo), swifter_val)
+
     @timing_test
     def test_nonvectorized_math_apply_on_large_resampler_dataframe(self):
         LOG.info("test_nonvectorized_math_apply_on_large_resampler_dataframe")

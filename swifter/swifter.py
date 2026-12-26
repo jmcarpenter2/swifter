@@ -911,6 +911,7 @@ class Resampler(Transformation):
                     return self._obj_dd.agg(func, *args, **kwds).compute(scheduler=self._scheduler)
             else:
                 return self._obj_dd.agg(func, *args, **kwds).compute(scheduler=self._scheduler)
-        except ERRORS_TO_HANDLE:
+        # dask raises AssertionError if the rule is coarse compared with the partitions
+        except ERRORS_TO_HANDLE + (AssertionError,):
             # use pandas -- no progress_apply available for resampler objects
             return self._obj_pd.apply(func, *args, **kwds)
