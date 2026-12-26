@@ -13,6 +13,7 @@ from .tqdm_dask_progressbar import TQDMDaskProgressBar
 from .base import (
     _SwifterBaseObject,
     suppress_stdout_stderr_logging,
+    keep_original_values,
     ERRORS_TO_HANDLE,
     RAY_INSTALLED,
     N_REPEATS,
@@ -257,6 +258,7 @@ class SeriesAccessor(_SwifterObject):
             .compute(scheduler=self._scheduler)
         )
 
+    @keep_original_values()
     def _parallel_apply(self, func, convert_dtype, *args, **kwds):
         sample = self._obj.iloc[self._SAMPLE_INDEX]
         with suppress_stdout_stderr_logging():
@@ -367,6 +369,7 @@ class DataFrameAccessor(_SwifterObject):
             .compute(scheduler=self._scheduler)
         )
 
+    @keep_original_values()
     def _parallel_apply(self, func, axis=0, raw=None, result_type=None, *args, **kwds):
         sample = self._obj.iloc[self._SAMPLE_INDEX]
         with suppress_stdout_stderr_logging():
@@ -468,6 +471,7 @@ class DataFrameAccessor(_SwifterObject):
             .compute(scheduler=self._scheduler)
         )
 
+    @keep_original_values()
     def _parallel_applymap(self, func):
         sample = self._obj.iloc[self._SAMPLE_INDEX]
         with suppress_stdout_stderr_logging():
@@ -716,6 +720,7 @@ if RAY_INSTALLED:  # noqa: C901
 
 
 class Transformation(_SwifterObject):
+    @keep_original_values()
     def __init__(
         self,
         pandas_obj,
@@ -826,6 +831,7 @@ class Rolling(Transformation):
             else None
         )
 
+    @keep_original_values()
     def _parallel_apply(self, func, *args, **kwds):
         try:
             if self._obj_dd is None:
@@ -891,6 +897,7 @@ class Resampler(Transformation):
             else None
         )
 
+    @keep_original_values()
     def _parallel_apply(self, func, *args, **kwds):
         try:
             # check that the dask resampler apply matches the pandas apply

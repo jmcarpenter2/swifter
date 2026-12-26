@@ -713,6 +713,25 @@ class TestPandasSeries(TestSwifter):
         if self.ncores > 1:  # speed test
             self.assertFaster(swifter_time, pd_time)
 
+    def test_force_parallel_apply_keeps_original_values(self):
+        LOG.info("test_force_parallel_apply_keeps_original_values")
+
+        def type_name(x):
+            return type(x).__name__
+
+        for values in ([{1, 2}, (3,), 4, None], ["a", "bc", None]):
+            with self.subTest(values=values):
+                series = pd.Series(values * 5)
+                pd_val = series.apply(type_name)
+                swifter_val = (
+                    series.swifter.set_npartitions(2)
+                    .force_parallel(True)
+                    .set_dask_scheduler("threads")
+                    .progress_bar(enable=False)
+                    .apply(type_name)
+                )
+                self.assertEqual(pd_val, swifter_val)  # equality test, checks the values and the dtype
+
 
 class TestPandasDataFrame(TestSwifter):
     def test_apply_on_empty_dataframe(self):
@@ -1032,6 +1051,23 @@ class TestPandasDataFrame(TestSwifter):
             )
             self.assertEqual(df.apply(math_vec_multiply, axis=1), swifter_df.apply(math_vec_multiply, axis=1))
             self.assertEqual(pandas_map(df, math_foo), swifter_df.map(math_foo))  # equality test
+
+    def test_force_parallel_apply_and_map_keep_original_values(self):
+        LOG.info("test_force_parallel_apply_and_map_keep_original_values")
+        df = pd.DataFrame({"x": ["a"] * 50 + [None, 1]}, dtype=object)
+
+        def is_text(x):
+            return isinstance(x, str)
+
+        def has_text(row):
+            return is_text(row["x"])
+
+        accessor = (
+            df.swifter.set_npartitions(2).force_parallel(True).set_dask_scheduler("threads").progress_bar(enable=False)
+        )
+        accessor._SAMPLE_INDEX = [0, 1]  # the sample of the dask check contains only strings
+        self.assertEqual(df.apply(has_text, axis=1), accessor.apply(has_text, axis=1))
+        self.assertEqual(pandas_map(df, is_text), accessor.map(is_text))
 
     @run_if_ray_installed
     def test_vectorized_math_groupby_apply_on_small_dataframe(self):
@@ -1391,6 +1427,27 @@ class TestPandasTransformation(TestSwifter):
             .rolling("1d")
             .progress_bar(desc="Force Parallel ~ Vec math apply ~ Rolling DF")
             .apply(max, raw=True)
+        )
+        self.assertEqual(pd_val, swifter_val)  # equality test
+
+    def test_force_parallel_resample_apply_keeps_original_values(self):
+        LOG.info("test_force_parallel_resample_apply_keeps_original_values")
+        # the first rows, the sample of the dask check, contain only strings
+        series = pd.Series(
+            ["a"] * 999 + [None], index=pd.date_range("2020-01-01", periods=1000, freq="h"), dtype=object
+        )
+
+        def count_none(values):
+            return sum(value is None for value in values)
+
+        pd_val = series.resample("1D").apply(count_none)
+        swifter_val = (
+            series.swifter.set_npartitions(2)
+            .force_parallel(True)
+            .set_dask_scheduler("threads")
+            .progress_bar(enable=False)
+            .resample("1D")
+            .apply(count_none)
         )
         self.assertEqual(pd_val, swifter_val)  # equality test
 

@@ -1,5 +1,6 @@
 import logging
 import importlib
+import dask
 import numpy as np
 from os import devnull
 from math import ceil
@@ -59,6 +60,15 @@ def suppress_stdout_stderr_logging():
                 yield (err, out)
     finally:
         logging.disable(previous_level)
+
+
+@contextmanager
+def keep_original_values():
+    """
+    A context manager that stops dask from converting text and object columns, e.g. of sets, to pyarrow strings
+    """
+    with dask.config.set({"dataframe.convert-string": False}):
+        yield
 
 
 class _SwifterBaseObject:
